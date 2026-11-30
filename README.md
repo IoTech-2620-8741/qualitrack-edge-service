@@ -77,6 +77,18 @@ counterpart of the Tracking & Telemetry bounded context of the cloud platform.
   authentication into Tracking's own `ReportingDevice`, so Tracking does not
   depend on IAM's model.
 
+### Dashboard
+
+Serves the plain HTML pages with which a technician links the Edge with its
+Edge Gateway, signs in, registers the nodes and unlinks the Edge (ADR-0019,
+ADR-0020).
+
+- **Core concept**: `OperatorSession`, an operator signed in with the
+  credentials of the Gateway.
+- **Services**: `DashboardAccessService` signs operators in and unlinks the Edge
+  through Sync's `GatewayLinkApplicationService`; `LoginThrottle` limits the
+  failed attempts.
+
 ### Sync
 
 Exchanges data with the cloud: it reads the device registry and the profiles
@@ -318,6 +330,12 @@ flask --app app devices list
 invalidates the previous one. `flask --app app devices revoke <device_id>`
 stops a node from signing in. These operations are not exposed over HTTP.
 
+Instead of the command, a technician can register the nodes in the dashboard
+(see "Dashboard"): it lists the nodes the cloud assigns to this Edge, offers
+*Register* for those that are operational and in an environment, and shows
+the API key of the node once. Write it to the firmware right away; the page
+is not shown again.
+
 In development, a node the cloud assigns to this Edge can also obtain its key
 itself with `POST /api/v1/devices/enroll` (see the API contract).
 
@@ -415,6 +433,14 @@ cookie is `Secure`, so the browser must reach it over HTTPS or on `localhost`.
 - **Status**: the DEVICE ID of the Gateway, when the Edge was linked, the
   health of the Edge, the time of the last synchronization cycle and
   *Sign out*.
+- **Nodes**: the nodes the cloud assigns to this Edge, with their type, status
+  and whether they are registered or revoked in the Edge. *Register* appears
+  only for the operational nodes that are in an environment, and shows the API
+  key of the node once (ADR-0020). A line lists the nodes registered in the Edge
+  that the cloud no longer assigns to it. Rotating and revoking keys stay in
+  `flask devices`.
+- **Unlink**: type the DEVICE ID of the Gateway to unlink the Edge and close
+  every session. The nodes, profiles and pending records are kept.
 - With `CLOUD_SYNC_ENABLED=false`, the dashboard only says that the
   synchronization is disabled.
 
@@ -430,7 +456,9 @@ storing their records as `PENDING`. A `403` does not unlink the Edge.
 In development, open `http://localhost:5000/dashboard/`: `.env.example` sets
 `DASHBOARD_PORT` to the same port as `PORT`. Browsers keep `Secure` cookies on
 `localhost`, but not over HTTP to an IP address, so the sign-in does not stick
-at `http://<IP>:5000/dashboard/`.
+at `http://<IP>:5000/dashboard/`. Linking or signing in over plain
+`http://<IP>:5000/dashboard/` also sends the API KEY of the Gateway in clear
+over the LAN, so use it only for development.
 
 ## API Contract
 

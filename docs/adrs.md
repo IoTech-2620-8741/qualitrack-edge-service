@@ -133,6 +133,7 @@ Edge (`sensorExternalId`).
 
 - **Status**: Accepted
 - **Date**: 2026-11-03
+- **Amended by**: ADR-0020, which also lets a signed-in operator register the nodes from the dashboard
 
 ### Context
 
@@ -479,6 +480,7 @@ laboratory), the registry of that cycle stops and the local copy is kept.
 - **Date**: 2026-11-10
 - **Supersedes**: ADR-0005 and ADR-0013
 - **Amends**: ADR-0011
+- **Amended by**: ADR-0019, which moves the credentials of the Edge Gateway from the settings to the dashboard
 
 ### Context
 
@@ -762,3 +764,40 @@ once: from then on the old key gets a 401.
   not last through a restart.
 - Accept the rotated key at sign-in without unlinking: with the 401 detection it
   would be a second path for the same case.
+
+## ADR-0020: Register the nodes from the dashboard
+
+- **Status**: Accepted
+- **Date**: 2026-11-29
+- **Amends**: ADR-0004
+
+### Context
+
+Registering a node required SSH to the station to run `flask devices register`,
+and a technician had to type the identifier and the type of the node by hand.
+The dashboard (ADR-0019) already knows which nodes the cloud assigns to this
+Edge.
+
+### Decision
+
+- An operator with a session registers only nodes of the cloud registry, with
+  the rule of `enroll_device`: the identifier and type match, the node is
+  `OPERATIONAL` and in an environment.
+- The dashboard lists the nodes the cloud assigns, their type, status and
+  whether they are registered or revoked in IAM, and offers *Register* only for
+  the ones that can be registered.
+- The key of the node is shown once, in a page sent with `Cache-Control:
+  no-store`. It is never in `index.html` or in a redirect URL.
+- `flask devices` stays as it was. Rotating and revoking keys stay in the CLI.
+- The dashboard also unlinks the Edge, after the operator types the DEVICE ID of
+  the Edge Gateway.
+
+### Consequences
+
+- The key of a node travels once over HTTPS to the browser of the operator.
+- Registration no longer needs SSH.
+
+### Alternatives considered
+
+- A free form like `flask devices register`: it allows typing mistakes that the
+  cloud later does not recognize.
