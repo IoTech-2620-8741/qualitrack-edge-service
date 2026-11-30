@@ -713,3 +713,52 @@ whichever header brings it.
   a copy of the framework instead of the one in the Arduino Library Manager.
 - Accepting only `Authorization`, which would break the nodes and scripts that
   already send `X-API-Key`.
+
+## ADR-0019: Link the Edge to its Edge Gateway from the dashboard
+
+- **Status**: Accepted
+- **Date**: 2026-11-29
+- **Amends**: ADR-0014
+
+### Context
+
+The credentials of the Edge Gateway lived in `.env.production`, so linking or
+changing them meant editing the station over SSH. The cloud shows the API key
+once, and only to a QA_MANAGER or an ADMIN. Rotating it replaces the hash at
+once: from then on the old key gets a 401.
+
+### Decision
+
+- The link is kept in the `gateway_links` table, in plain
+  text, because the Edge sends it to the cloud. The key of each node is still
+  stored hashed.
+- The Edge checks the credentials against `/iot-devices` before keeping them,
+  and refuses them when the cloud does not answer.
+- Signing in to the dashboard compares the credentials with the stored ones, so
+  it works without internet.
+- A 401 from the cloud to a request made with the stored credentials unlinks the
+  Edge and ends every dashboard session. The technician links it again with the
+  new key. The scheduler and `flask cloud sync` detect it. A 403 does not unlink.
+- Unlinking, by hand or because of a 401, keeps the nodes, the profiles, the
+  registry and the pending records.
+
+### Consequences
+
+- The database and its backups contain the key.
+- The key is shared: the Edge does not know which person did each thing.
+- To change the Gateway, unlink first.
+- After the update, the Edge must be linked once.
+- A rotated key is detected within one synchronization cycle at most. Without
+  internet it is not detected, and the old key still signs in.
+- If the cloud answered 401 by mistake, the Edge must be linked again. If nobody
+  saved the key, it must be rotated in the cloud.
+- MAJOR 2.0.0.
+
+### Alternatives considered
+
+- Sign in with a cloud username and password: it depends on internet, and the
+  Edge does not know its laboratory before it is linked.
+- Keep the settings as an alternative: two sources of truth, and an unlink would
+  not last through a restart.
+- Accept the rotated key at sign-in without unlinking: with the 401 detection it
+  would be a second path for the same case.
