@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 from dashboard.application.errors import SignInRejected, TooManyAttempts
 from dashboard.application.services import DashboardAccessService, LoginThrottle
+from dashboard.domain.entities import OperatorSession
 from dashboard.infrastructure.session_store import InMemorySessionStore
 from shared.infrastructure.cloud_session import CloudRejectedError
 
@@ -105,6 +106,7 @@ class DashboardAccessTestCase(unittest.TestCase):
         self.fake.stored = CREDENTIALS
         tokens = [self.service.sign_in(*CREDENTIALS).token for _ in range(2)]
         self.service.unlink()
+        self.fake.stored = CREDENTIALS  # linked again with the same credentials
         self.assertEqual(self.fake.unlinked, 1)
         self.assertEqual([self.service.session(t) for t in tokens], [None, None])
 
@@ -115,6 +117,16 @@ class DashboardAccessTestCase(unittest.TestCase):
                 self.service.sign_in(*CREDENTIALS)
         with self.assertRaises(TooManyAttempts):
             self.service.sign_in(*CREDENTIALS)
+
+
+class InMemorySessionStoreTestCase(unittest.TestCase):
+    def test_saving_a_removed_session_does_not_bring_it_back(self):
+        store = InMemorySessionStore()
+        session = OperatorSession.start(CREDENTIALS, datetime(2026, 1, 1, tzinfo=UTC))
+        store.add(session)
+        store.remove(session.token)
+        store.save(session)
+        self.assertIsNone(store.find(session.token))
 
 
 if __name__ == "__main__":

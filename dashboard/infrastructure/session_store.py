@@ -23,7 +23,9 @@ class InMemorySessionStore:
 
     def save(self, session: OperatorSession) -> None:
         with self._lock:
-            self._sessions[session.token] = session
+            # Only replace: a session removed meanwhile must not come back.
+            if session.token in self._sessions:
+                self._sessions[session.token] = session
 
     def remove(self, token: str) -> None:
         with self._lock:
