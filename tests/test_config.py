@@ -214,11 +214,40 @@ class LoadConfigTestCase(unittest.TestCase):
             ):
                 config = load_config(root)
 
+        # The Gateway credentials are linked in the dashboard, so the settings ignore them.
+        self.assertNotIn("CLOUD_DEVICE_ID", config)
+        self.assertNotIn("CLOUD_API_KEY", config)
+
         self.assertTrue(config["CLOUD_SYNC_ENABLED"])
         self.assertEqual(config["CLOUD_API_URL"], "http://localhost:8080")
-        self.assertEqual(config["CLOUD_DEVICE_ID"], "EDGE-001")
-        self.assertEqual(config["CLOUD_API_KEY"], "gateway-secret")
         self.assertEqual(config["CLOUD_SYNC_INTERVAL_SECONDS"], 60)
+
+    def test_dashboard_port_defaults_to_8000_and_must_be_valid(self):
+        """DASHBOARD_PORT is optional, defaults to 8000 and is validated like PORT."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_environment_file(root, "development")
+            with patch.dict(os.environ, {"APP_ENV": "development"}, clear=True):
+                self.assertEqual(load_config(root)["DASHBOARD_PORT"], 8000)
+            for value, message in (
+                    ("0", "DASHBOARD_PORT must be between 1 and 65535"),
+                    ("70000", "DASHBOARD_PORT must be between 1 and 65535"),
+                    ("x", "DASHBOARD_PORT must be an integer"),
+            ):
+                with self.subTest(value=value), patch.dict(
+                    os.environ, {"APP_ENV": "development", "DASHBOARD_PORT": value}, clear=True
+                ), self.assertRaisesRegex(ValueError, message):
+                    load_config(root)
+
+    def test_production_needs_a_dashboard_port_apart_from_port(self):
+        """The dashboard cannot share the port of the nodes in production."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_environment_file(root, "production", PORT="5000", DASHBOARD_PORT="5000")
+            with patch.dict(os.environ, {"APP_ENV": "production"}, clear=True), self.assertRaisesRegex(
+                ValueError, "DASHBOARD_PORT must differ from PORT in production"
+            ):
+                load_config(root)
 
     def test_rejects_an_incomplete_or_insecure_cloud_connection(self):
         """Incomplete or insecure cloud settings raise ValueError."""
@@ -230,8 +259,6 @@ class LoadConfigTestCase(unittest.TestCase):
             "CLOUD_SYNC_INTERVAL_SECONDS": "60",
         }
         for environment, overrides, message in (
-                ("development", {"CLOUD_API_KEY": ""}, "CLOUD_API_KEY cannot be empty"),
-                ("development", {"CLOUD_DEVICE_ID": ""}, "CLOUD_DEVICE_ID cannot be empty"),
                 ("development", {"CLOUD_API_URL": "cloud.example"}, "http or https"),
                 ("development", {"CLOUD_SYNC_INTERVAL_SECONDS": "0"}, "at least 1"),
                 ("development", {"CLOUD_SYNC_INTERVAL_SECONDS": "often"}, "must be an integer"),

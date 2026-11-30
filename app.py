@@ -157,11 +157,7 @@ def create_app() -> OpenAPI:
 
     registry_gateway = profile_gateway = telemetry_gateway = None
     if app.config["CLOUD_SYNC_ENABLED"]:
-        cloud_session = CloudSession(
-            app.config["CLOUD_API_URL"],
-            app.config["CLOUD_DEVICE_ID"],
-            app.config["CLOUD_API_KEY"],
-        )
+        cloud_session = CloudSession(app.config["CLOUD_API_URL"])
         registry_gateway = CloudDeviceRegistryGateway(cloud_session)
         profile_gateway = CloudProfileGateway(cloud_session)
         telemetry_gateway = CloudTelemetryGateway(cloud_session)
@@ -197,9 +193,12 @@ def create_app() -> OpenAPI:
                 ("pending telemetry", telemetry_synchronization_service.synchronize_pending),
                 ("telemetry purge", telemetry_synchronization_service.purge),
             ],
+            ready=lambda: cloud_session.is_linked,
         )
     app.extensions["edge_health_check"] = EdgeHealthCheck(
-        database_available, app.extensions.get("cloud_sync_scheduler")
+        database_available,
+        app.extensions.get("cloud_sync_scheduler"),
+        linked=(lambda: cloud_session.is_linked) if registry_gateway is not None else None,
     )
 
     if app.config["SEED_TEST_DEVICE"]:

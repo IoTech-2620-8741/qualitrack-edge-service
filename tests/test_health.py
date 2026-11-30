@@ -1,3 +1,4 @@
+import os
 import unittest
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
@@ -225,3 +226,14 @@ class HealthApiTestCase(unittest.TestCase):
     def test_only_answers_get(self):
         """The health endpoint rejects POST with 405."""
         self.assertEqual(self.client.post("/api/v1/health").status_code, 405)
+
+
+class UnlinkedEdgeHealthTestCase(unittest.TestCase):
+    def test_an_enabled_edge_starts_unlinked(self):
+        with patch.dict(os.environ, {"CLOUD_SYNC_ENABLED": "true",
+                                     "CLOUD_API_URL": "http://127.0.0.1:1",
+                                     "CLOUD_SYNC_INTERVAL_SECONDS": "60"}):
+            app = create_app()
+        body = app.test_client().get("/api/v1/health").json
+        self.assertEqual(body["status"], "degraded")
+        self.assertFalse(body["cloud_sync"]["linked"])
