@@ -327,6 +327,33 @@ class CloudSyncSchedulerTestCase(unittest.TestCase):
     def setUpClass(cls):
         cls.app = create_app()
 
+    def test_skips_the_cycle_while_the_edge_is_not_linked(self):
+        """Nothing runs, and the cycle is recorded without failures."""
+        calls = []
+        finished = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
+        scheduler = CloudSyncScheduler(
+            60, [("device registry", lambda: calls.append(1))], clock=lambda: finished, ready=lambda: False
+        )
+
+        self.assertEqual(scheduler.run_once(), {})
+        self.assertEqual(calls, [])
+        self.assertEqual(scheduler.last_cycle, CloudSyncCycle(finished, ()))
+
+    def test_stops_the_cycle_once_the_edge_is_unlinked(self):
+        """The tasks after the one that unlinked the Edge do not run."""
+        linked, calls = [True], []
+        scheduler = CloudSyncScheduler(
+            60,
+            [
+                ("device registry", lambda: linked.__setitem__(0, False)),
+                ("pending telemetry", lambda: calls.append(1)),
+            ],
+            ready=lambda: linked[0],
+        )
+
+        self.assertEqual(list(scheduler.run_once()), ["device registry"])
+        self.assertEqual(calls, [])
+
     def test_runs_every_task_and_keeps_going_after_a_failure(self):
         """A failing task does not stop the following ones."""
         failure = CloudUnavailableError("offline")

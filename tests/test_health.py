@@ -85,6 +85,15 @@ class EdgeHealthCheckTestCase(unittest.TestCase):
         self.assertTrue(report.database_available)
         self.assertEqual(report.cloud_sync.failed_tasks, ("pending telemetry",))
 
+    def test_is_degraded_while_the_edge_is_not_linked(self):
+        """An Edge without Gateway credentials is degraded."""
+        scheduler = FakeScheduler(last_cycle=CloudSyncCycle(NOW - timedelta(seconds=30), ()))
+
+        report = EdgeHealthCheck(lambda: True, scheduler, clock=lambda: NOW, linked=lambda: False).report()
+
+        self.assertIs(report.status, HealthStatus.DEGRADED)
+        self.assertFalse(report.cloud_sync.linked)
+
     def test_is_degraded_when_the_synchronization_thread_is_not_running(self):
         """A stopped synchronization thread degrades the Edge."""
         scheduler = FakeScheduler(running=False, last_cycle=CloudSyncCycle(NOW, ()))
@@ -208,6 +217,7 @@ class HealthApiTestCase(unittest.TestCase):
                     "last_cycle_at": "2026-11-14T03:59:30Z",
                     "failed_tasks": ["pending telemetry"],
                     "behind": False,
+                    "linked": True,
                 },
             },
         )
