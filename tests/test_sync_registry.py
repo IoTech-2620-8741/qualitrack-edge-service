@@ -339,6 +339,20 @@ class CloudSyncSchedulerTestCase(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertEqual(scheduler.last_cycle, CloudSyncCycle(finished, ()))
 
+    def test_a_failing_link_check_skips_the_cycle_without_raising(self):
+        """An error in ready() is logged and treated as not linked."""
+        calls = []
+
+        def broken():
+            raise RuntimeError("boom")
+
+        scheduler = CloudSyncScheduler(60, [("device registry", lambda: calls.append(1))], ready=broken)
+
+        with self.assertLogs("shared.infrastructure.cloud_sync_scheduler", "ERROR"):
+            self.assertEqual(scheduler.run_once(), {})
+        self.assertEqual(calls, [])
+        self.assertEqual(scheduler.last_cycle.failed_tasks, ())
+
     def test_stops_the_cycle_once_the_edge_is_unlinked(self):
         """The tasks after the one that unlinked the Edge do not run."""
         linked, calls = [True], []

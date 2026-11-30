@@ -91,7 +91,7 @@ class CloudSyncScheduler:
         durations = []
         for name, task in self._tasks:
             # shortcut: the purge waits for the link too; pending records are never purged, so nothing is lost while the Edge is unlinked.
-            if self._ready is not None and not self._ready():
+            if not self._is_ready():
                 LOGGER.debug("Cloud synchronization skipped: the Edge is not linked to an Edge Gateway")
                 break
             task_started = time.monotonic()
@@ -113,6 +113,15 @@ class CloudSyncScheduler:
             failed_tasks=tuple(name for name, result in results.items() if isinstance(result, Exception)),
         )
         return results
+
+    def _is_ready(self) -> bool:
+        if self._ready is None:
+            return True
+        try:
+            return bool(self._ready())
+        except Exception:  # noqa: BLE001 - the thread must survive a failing link check
+            LOGGER.exception("Cloud synchronization link check failed")
+            return False
 
     def start(self) -> None:
         """Start the background thread; calling it again does nothing."""
