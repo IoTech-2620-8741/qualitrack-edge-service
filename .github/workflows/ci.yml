@@ -81,6 +81,11 @@ jobs:
             sleep 1
           done
           test "$code" = 200
+          # Caddy must pass the browser's Host through, or the Origin guard refuses every dashboard form.
+          test "$(curl -s -o /dev/null -w '%{http_code}' --cacert root.crt -X POST \
+            -H 'Origin: https://localhost' https://localhost/dashboard/sign-in)" = 303
+          test "$(curl -s -o /dev/null -w '%{http_code}' --cacert root.crt -X POST \
+            https://localhost/dashboard/sign-in)" = 403
           # A node still signs in on port 5000 with Caddy running.
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$url/auth/sign-in" \
             -H 'Content-Type: application/json' -H "X-API-Key: $key" -d '{"device_id":"CNT-001"}')" = 200
