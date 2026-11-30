@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Removed
-
-- The `CLOUD_DEVICE_ID` and `CLOUD_API_KEY` settings. An Edge that updates from 1.1.1 keeps serving the nodes and stores their telemetry as `PENDING` until it is linked in the dashboard (ADR-0019).
-
 ### Added
 
 - The `DASHBOARD_PORT` setting.
@@ -18,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `/api/v1/health` reports `cloud_sync.linked` and stays `degraded` while the Edge is not linked.
+
+### Removed
+
+- The `CLOUD_DEVICE_ID` and `CLOUD_API_KEY` settings. An Edge that updates from 1.1.1 keeps serving the nodes and stores their telemetry as `PENDING` until it is linked in the dashboard (ADR-0019).
 
 ## [1.1.1] - 2026-11-28
 
