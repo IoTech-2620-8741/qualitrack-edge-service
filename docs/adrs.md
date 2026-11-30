@@ -746,10 +746,11 @@ once: from then on the old key gets a 401.
   new key. The scheduler and `flask cloud sync` detect it. A 403 does not unlink.
 - Unlinking, by hand or because of a 401, keeps the nodes, the profiles, the
   registry and the pending records.
-- A new Dashboard context serves the operators. It may use `sync.application`,
-  `sync.domain`, `shared.infrastructure` and the `DeviceType` of the Tracking
-  domain, never the infrastructure of another context, and no context imports
-  `dashboard`.
+- A new Dashboard context serves the operators. It reaches Sync and IAM only
+  through its anti-corruption layers in `dashboard/integration`, which call
+  their application services and translate the link and the nodes into its own
+  `EdgeLink` and `Node`. It may use `shared.infrastructure`, and no context
+  imports `dashboard`.
 - `/api/v1/health` reports `cloud_sync.linked`. The `degraded` rule of ADR-0017
   also covers an enabled synchronization while the Edge is not linked.
 

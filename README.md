@@ -83,11 +83,16 @@ Serves the plain HTML pages with which a technician links the Edge with its
 Edge Gateway, signs in, registers the nodes and unlinks the Edge (ADR-0019,
 ADR-0020).
 
-- **Core concept**: `OperatorSession`, an operator signed in with the
-  credentials of the Gateway.
-- **Services**: `DashboardAccessService` signs operators in and unlinks the Edge
-  through Sync's `GatewayLinkApplicationService`; `LoginThrottle` limits the
-  failed attempts.
+- **Core concepts**: `OperatorSession`, an operator signed in with the
+  credentials of the Gateway; `EdgeLink`, `Node` and `EdgeStatus`, what the
+  status page shows of the link and the nodes.
+- **Anti-corruption layers**: its `SyncAntiCorruptionLayer` links and unlinks
+  the Edge and lists and registers the nodes through Sync's application
+  services, and its `IamAntiCorruptionLayer` reports the nodes registered in
+  this Edge. Nothing else of the dashboard imports another context.
+- **Services**: `DashboardAccessService` signs operators in and unlinks the
+  Edge; `EdgeAdministrationService` builds the status page and registers the
+  nodes; `LoginThrottle` limits the failed attempts.
 
 ### Sync
 

@@ -7,34 +7,33 @@
 {% endif %}
 <dl>
   <dt>DEVICE ID</dt>
-  <dd>{{ link.device_id }}</dd>
+  <dd>{{ edge.link.device_id }}</dd>
   <dt>Linked at</dt>
-  <dd>{{ link.linked_at.strftime("%Y-%m-%d %H:%M") }} UTC</dd>
+  <dd>{{ edge.link.linked_at.strftime("%Y-%m-%d %H:%M") }} UTC</dd>
   <dt>Health</dt>
-  <dd>{{ health.status.value }}</dd>
+  <dd>{{ edge.health }}</dd>
   <dt>Last synchronization</dt>
-  <dd>{% if health.cloud_sync.last_cycle_at %}{{ health.cloud_sync.last_cycle_at.strftime("%Y-%m-%d %H:%M") }} UTC{% else %}Not yet{% endif %}</dd>
+  <dd>{% if edge.last_cycle_at %}{{ edge.last_cycle_at.strftime("%Y-%m-%d %H:%M") }} UTC{% else %}Not yet{% endif %}</dd>
 </dl>
 <h2>Nodes</h2>
-{% if nodes %}
+{% if edge.nodes %}
 <table>
   <thead>
     <tr><th scope="col">DEVICE ID</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">In this Edge</th></tr>
   </thead>
   <tbody>
-    {% for node in nodes %}
-    {% set device = registered.get(node.device_id) %}
+    {% for node in edge.nodes %}
     <tr>
       <th scope="row">{{ node.device_id }}</th>
-      <td>{{ node.device_type.value }}</td>
-      <td>{{ node.status.value }}</td>
+      <td>{{ node.device_type }}</td>
+      <td>{{ node.status }}</td>
       <td>
-        {% if device and device.revoked_at %}Revoked
-        {% elif device %}Registered
-        {% elif node.is_in_environment and node.status.value == "OPERATIONAL" %}
+        {% if node.state.value == "REVOKED" %}Revoked
+        {% elif node.state.value == "REGISTERED" %}Registered
+        {% elif node.state.value == "REGISTRABLE" %}
         <form method="post" action="{{ url_for('dashboard.register_node') }}">
           <input type="hidden" name="device_id" value="{{ node.device_id }}">
-          <input type="hidden" name="device_type" value="{{ node.device_type.value }}">
+          <input type="hidden" name="device_type" value="{{ node.device_type }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <button type="submit">Register</button>
         </form>
@@ -47,8 +46,8 @@
 {% else %}
 <p>The cloud assigns no nodes to this Edge yet.</p>
 {% endif %}
-{% if not_in_cloud %}
-<p class="notice">Registered in this Edge but not in the cloud: {{ not_in_cloud | join(", ") }}</p>
+{% if edge.not_in_cloud %}
+<p class="notice">Registered in this Edge but not in the cloud: {{ edge.not_in_cloud | join(", ") }}</p>
 {% endif %}
 <h2>Unlink this Edge</h2>
 <form method="post" action="{{ url_for('dashboard.unlink') }}">

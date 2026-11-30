@@ -24,8 +24,10 @@ from flask import jsonify, request
 from flask_openapi3 import Info, OpenAPI
 
 from config import load_config
-from dashboard.application.services import DashboardAccessService, LoginThrottle
+from dashboard.application.services import DashboardAccessService, EdgeAdministrationService, LoginThrottle
 from dashboard.infrastructure.session_store import InMemorySessionStore
+from dashboard.integration.iam_anti_corruption_layer import IamAntiCorruptionLayer as DashboardIamAntiCorruptionLayer
+from dashboard.integration.sync_anti_corruption_layer import SyncAntiCorruptionLayer as DashboardSyncAntiCorruptionLayer
 from dashboard.interfaces.web import init_routes as init_dashboard_routes
 from iam.application.services import AuthApplicationService
 from iam.interfaces.cli import devices_cli
@@ -178,9 +180,6 @@ def create_app() -> OpenAPI:
     if registry_gateway is not None:
         cloud_session.on_rejected_credentials(gateway_link_service.drop_rejected_link)
     gateway_link_service.restore()
-    app.extensions["dashboard_access_service"] = DashboardAccessService(
-        gateway_link_service, InMemorySessionStore(), LoginThrottle()
-    )
     device_registry_service = DeviceRegistryApplicationService(
         registry_gateway, SyncIamAntiCorruptionLayer(iam_authentication_service), monitored_device_repository
     )
@@ -216,6 +215,16 @@ def create_app() -> OpenAPI:
         database_available,
         app.extensions.get("cloud_sync_scheduler"),
         linked=(lambda: cloud_session.is_linked) if registry_gateway is not None else None,
+    )
+    # The dashboard reaches Sync and IAM only through its anti-corruption layers (ADR-0019).
+    dashboard_edge_link = DashboardSyncAntiCorruptionLayer(gateway_link_service, device_registry_service)
+    app.extensions["dashboard_access_service"] = DashboardAccessService(
+        dashboard_edge_link, InMemorySessionStore(), LoginThrottle()
+    )
+    app.extensions["dashboard_administration_service"] = EdgeAdministrationService(
+        dashboard_edge_link,
+        DashboardIamAntiCorruptionLayer(iam_authentication_service),
+        app.extensions["edge_health_check"],
     )
 
     if app.config["SEED_TEST_DEVICE"]:

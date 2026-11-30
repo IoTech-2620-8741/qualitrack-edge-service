@@ -3,18 +3,20 @@ from datetime import UTC, datetime, timedelta
 
 from dashboard.application.errors import SignInRejected, TooManyAttempts
 from dashboard.application.services import DashboardAccessService, LoginThrottle
-from dashboard.domain.entities import OperatorSession
+from dashboard.domain.entities import EdgeLink, OperatorSession
 from dashboard.infrastructure.session_store import InMemorySessionStore
+from dashboard.integration.sync_anti_corruption_layer import SyncAntiCorruptionLayer
 from shared.infrastructure.cloud_session import CloudRejectedError
 from sync.application.services import GatewayLinkApplicationService
-from sync.domain.entities import GatewayLink
 from tests.test_sync_link import FakeCredentialGateway, FakeLinkRepository, FakeMonitoredDevices
 
 CREDENTIALS = ("EDGE-001", "gateway-secret")
 LINKED_AT = datetime(2026, 1, 1, 7, 0, tzinfo=UTC)
 
 
-class FakeGatewayLinkService:
+class FakeEdgeLink:
+    """The anti-corruption layer of the dashboard over Sync, with the link in memory."""
+
     def __init__(self, stored=None):
         self.stored = stored
         self.linked = []
@@ -22,7 +24,10 @@ class FakeGatewayLinkService:
         self.link_error = None
 
     def current(self):
-        return GatewayLink(*self.stored, LINKED_AT) if self.stored else None
+        return EdgeLink(self.stored[0], LINKED_AT) if self.stored else None
+
+    def accepts(self, device_id, api_key):
+        return self.stored == (device_id, api_key)
 
     def link(self, device_id, api_key):
         if self.link_error:
@@ -39,7 +44,7 @@ class DashboardAccessTestCase(unittest.TestCase):
     def setUp(self):
         self.now = [datetime(2026, 1, 1, 8, 0, tzinfo=UTC)]
         self.clock = lambda: self.now[0]  # noqa: E731
-        self.fake = FakeGatewayLinkService()
+        self.fake = FakeEdgeLink()
         self.service = DashboardAccessService(
             self.fake, InMemorySessionStore(), LoginThrottle(clock=self.clock), clock=self.clock)
 
@@ -115,7 +120,8 @@ class DashboardAccessTestCase(unittest.TestCase):
         links = GatewayLinkApplicationService(
             FakeCredentialGateway({CREDENTIALS}), FakeLinkRepository(), FakeMonitoredDevices(), self.clock)
         service = DashboardAccessService(
-            links, InMemorySessionStore(), LoginThrottle(clock=self.clock), clock=self.clock)
+            SyncAntiCorruptionLayer(links, None), InMemorySessionStore(), LoginThrottle(clock=self.clock),
+            clock=self.clock)
         old = service.sign_in(*CREDENTIALS).token
         self.advance(minutes=1)
         with self.assertLogs("sync.application.services", "WARNING"):

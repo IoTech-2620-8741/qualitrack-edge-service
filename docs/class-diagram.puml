@@ -409,6 +409,41 @@ package "Dashboard Bounded Context" #FFFBDE {
       +is_active(now): bool
       +touched(now): OperatorSession
     }
+
+    class EdgeLink {
+      +device_id: str
+      +linked_at: datetime
+    }
+
+    class Node {
+      +device_id: str
+      +device_type: str
+      +status: str
+      +state: NodeState
+    }
+
+    class EdgeStatus {
+      +link: EdgeLink
+      +health: str
+      +last_cycle_at: datetime | None
+      +nodes: tuple[Node]
+      +not_in_cloud: tuple[str]
+    }
+  }
+
+  package "integration" as dashboard_integration #FFF6CC {
+    class "SyncAntiCorruptionLayer" as DashboardSyncAcl {
+      +current(): EdgeLink | None
+      +accepts(device_id, api_key): bool
+      +link(device_id, api_key): EdgeLink
+      +unlink()
+      +assigned_nodes(): list[Node]
+      +register_node(device_id, device_type): str
+    }
+
+    class "IamAntiCorruptionLayer" as DashboardIamAcl {
+      +registered_nodes(): dict[str, bool]
+    }
   }
 
   package "application" as dashboard_application #FFF8D5 {
@@ -422,6 +457,12 @@ package "Dashboard Bounded Context" #FFFBDE {
       +session(token): OperatorSession | None
       +sign_out(token)
       +unlink()
+    }
+
+    class EdgeAdministrationService {
+      +current_link(): EdgeLink | None
+      +status(): EdgeStatus | None
+      +register_node(device_id, device_type): str
     }
   }
 
@@ -570,14 +611,19 @@ MonitoredDeviceModel --> db
 cloud_cli --> DeviceRegistryApplicationService : invokes
 GatewayLinkApplicationService --> GatewayLink : keeps
 GatewayLinkApplicationService --> CloudCredentialGateway : verifies the credentials through
-DashboardAccessService --> GatewayLinkApplicationService : links and unlinks through
+DashboardAccessService --> DashboardSyncAcl : links and unlinks through
 DashboardAccessService --> LoginThrottle
 DashboardAccessService --> InMemorySessionStore : keeps the sessions
 DashboardAccessService ..> OperatorSession : opens
+EdgeAdministrationService --> DashboardSyncAcl : reads the link and the nodes
+EdgeAdministrationService --> DashboardIamAcl : reads the registered nodes
+EdgeAdministrationService --> EdgeHealthCheck : reads the health
+EdgeAdministrationService ..> EdgeStatus : builds
+DashboardSyncAcl --> GatewayLinkApplicationService : translates the link of
+DashboardSyncAcl --> DeviceRegistryApplicationService : translates the nodes of
+DashboardIamAcl --> AuthApplicationService : translates the devices of
 dashboard_web --> DashboardAccessService : invokes
-dashboard_web --> GatewayLinkApplicationService : reads the link
-dashboard_web --> DeviceRegistryApplicationService : lists and registers the nodes
-dashboard_web --> AuthApplicationService : lists the registered nodes
+dashboard_web --> EdgeAdministrationService : invokes
 sync_api --> DeviceRegistryApplicationService : enrolls through
 cloud_cli --> ProfileSynchronizationApplicationService : invokes
 cloud_cli --> EnvironmentalProfileApplicationService : lists the profiles
@@ -631,6 +677,7 @@ create_app ..> CloudSession : composes when CLOUD_SYNC_ENABLED
 create_app ..> CloudSyncScheduler : registry, profiles, telemetry
 create_app ..> EdgeHealthCheck : composes
 create_app ..> DashboardAccessService : composes
+create_app ..> EdgeAdministrationService : composes
 create_app ..> dashboard_web : registers
 create_app ..> iam_api : registers
 create_app ..> tracking_api : registers

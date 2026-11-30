@@ -257,7 +257,8 @@ class DashboardWebTestCase(unittest.TestCase):
                       response.data)
         self.assertNotIn("ENV-999", [d.device_id for d in
                                      self.app.extensions["iam_authentication_service"].list_devices()])
-        self.assertEqual(self.register(device_type="OTHER").status_code, 400)
+        # The type must be the one the cloud gives the node, like the identifier.
+        self.assertEqual(self.register(device_type="OTHER").status_code, 403)
 
     def test_refuses_a_second_registration(self):
         self.link()
