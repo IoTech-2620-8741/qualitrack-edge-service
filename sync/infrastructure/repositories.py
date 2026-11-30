@@ -6,8 +6,9 @@ domain layer free of infrastructure concerns.
 
 from datetime import UTC
 
-from sync.domain.entities import MonitoredDevice
+from sync.domain.entities import GatewayLink, MonitoredDevice
 from sync.domain.enums import DeviceStatus
+from sync.infrastructure.models import GatewayLink as GatewayLinkModel
 from sync.infrastructure.models import MonitoredDevice as MonitoredDeviceModel
 from tracking.domain.enums import DeviceType
 
@@ -62,3 +63,29 @@ class MonitoredDeviceRepository:
             DeviceStatus(row.status),
             synced_at,
         )
+
+
+class GatewayLinkRepository:
+    """Persist and reconstruct the single link of the Edge with its Gateway."""
+
+    def find(self) -> GatewayLink | None:
+        """Load the link, or ``None`` while the Edge is not linked."""
+        row = GatewayLinkModel.select().first()
+        if row is None:
+            return None
+        linked_at = row.linked_at
+        if linked_at.tzinfo is None:
+            linked_at = linked_at.replace(tzinfo=UTC)
+        return GatewayLink(row.device_id, row.api_key, linked_at)
+
+    def save(self, link: GatewayLink) -> None:
+        """Replace the stored link with the given one in one transaction."""
+        with GatewayLinkModel._meta.database.atomic():
+            GatewayLinkModel.delete().execute()
+            GatewayLinkModel.create(
+                device_id=link.device_id, api_key=link.api_key, linked_at=link.linked_at
+            )
+
+    def delete(self) -> None:
+        """Forget the link."""
+        GatewayLinkModel.delete().execute()
