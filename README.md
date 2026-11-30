@@ -47,6 +47,9 @@ The QualiTrack nodes are:
     database in the `qualitrack-data` volume (report 4.1.3.4)
   - health of the Edge at `GET /api/v1/health`, which Docker checks every 30
     seconds (ADR-0017)
+  - a dashboard at `/dashboard/` to link the Edge with its Edge Gateway, sign
+    in with the credentials of the Gateway and see the status of the Edge
+    (ADR-0019)
 
 These cover the Edge stories of the QualiTrack Report (epic EP07, TS53–TS64).
 
@@ -215,10 +218,9 @@ settings and does not supply defaults for missing ones.
 | `TEST_DEVICE_API_KEY` | Local-only API key of the test node; required when seeding is enabled |
 | `HOST` | Address the service listens on; `0.0.0.0` lets the nodes of the local network reach it |
 | `PORT` | Port the service listens on |
+| `DASHBOARD_PORT` | Optional, 8000 by default. Port the [dashboard](#dashboard) answers on; it must differ from `PORT` in production. `.env.example` sets it to `5000` for development, so `python app.py` serves everything |
 | `CLOUD_SYNC_ENABLED` | Connects the Edge with the QualiTrack Cloud REST API |
 | `CLOUD_API_URL` | Base URL of the cloud, without `/api/v1`; it must use `https` in production |
-| `CLOUD_DEVICE_ID` | Identifier of this Edge Gateway in the cloud (its `sensorExternalId`) |
-| `CLOUD_API_KEY` | API key the cloud issued for this Edge Gateway; keep it out of version control |
 | `CLOUD_SYNC_INTERVAL_SECONDS` | Seconds between two synchronizations of the background thread |
 | `SYNCED_RETENTION_DAYS` | Optional, 7 by default. Days the Edge keeps a reading or action after the cloud accepted it; then it deletes it |
 | `REJECTED_RETENTION_DAYS` | Optional, 90 by default. Days the Edge keeps a reading or action the cloud refused for good; then it deletes it |
@@ -236,9 +238,15 @@ there are.
 
 The Edge authenticates in the cloud as an Edge Gateway (ADR-0014). In
 QualiTrack, register the Edge Gateway, place it in the environment it serves
-and generate its API key, which the cloud shows only once. Then set
-`CLOUD_DEVICE_ID` (the identifier of the Gateway) and `CLOUD_API_KEY` with the
-other `CLOUD_*` settings and check the connection:
+and generate its API key, which the cloud shows only once. The credentials of
+the Gateway are not settings (ADR-0019): set `CLOUD_SYNC_ENABLED=true` with the
+other `CLOUD_*` settings, start the service, open the [dashboard](#dashboard)
+and link the Edge with the DEVICE ID of the Gateway and its API KEY. The Edge
+checks them against the cloud before it keeps them, and keeps nothing when the
+cloud refuses them or cannot be reached. Until it is linked, the Edge keeps
+serving the nodes and stores their readings and actions as `PENDING`, and
+`GET /api/v1/health` reports `degraded` with `cloud_sync.linked` set to
+`false`. Once it is linked, check the connection:
 
 ```sh
 flask --app app cloud sync
@@ -247,11 +255,14 @@ flask --app app cloud profiles
 ```
 
 If the station loses the key or it is exposed, regenerate it in the detail of
-the Edge Gateway (platform 2.2.0): the previous key stops working at once, so
-set the new one in `CLOUD_API_KEY` and restart the service. A Gateway that is
-in maintenance, out of service, inactive or not placed in an environment cannot
-connect: the cloud answers `403` with the reason, which the synchronization
-logs.
+the Edge Gateway (platform 2.2.0): the previous key stops working at once. The
+cloud answers `401` to it, so within one synchronization cycle the Edge unlinks
+itself and closes every dashboard session; then link it again with the new
+API KEY at `/dashboard/sign-in`. Unlinking keeps the nodes, the profiles, the
+registry copy and the pending records. A Gateway that is in maintenance, out of
+service, inactive or not placed in an environment cannot connect: the cloud
+answers `403` with the reason, which the synchronization logs. A `403` does not
+unlink the Edge.
 
 `cloud sync` runs now what the background thread runs every
 `CLOUD_SYNC_INTERVAL_SECONDS` while the service is up:
@@ -283,7 +294,9 @@ logs.
    - Cloud not reachable, a server error, a rejected API key or a Gateway
      the cloud does not let connect: the
      synchronization stops once the four records in flight are answered, the
-     records keep their state and the next cycle retries them.
+     records keep their state and the next cycle retries them. A rejected API
+     key also unlinks the Edge, so the next cycles wait until it is linked
+     again.
 4. It deletes the records that became `SYNCED` more than
    `SYNCED_RETENTION_DAYS` ago and the `REJECTED` ones older than
    `REJECTED_RETENTION_DAYS`, counted from the moment the Edge received them.
@@ -384,6 +397,40 @@ docker compose up -d --build
 `docker compose down -v` deletes the database. The CI builds the image for
 `linux/arm64`, the architecture of the Raspberry Pi 4, and runs the compose
 file to check the service, its health check, the commands and the volume.
+
+## Dashboard
+
+The dashboard (`/dashboard/`) is a few plain HTML pages, without JavaScript,
+for the technicians of the station (ADR-0019). It answers only on
+`DASHBOARD_PORT`; on any other port `/dashboard/` answers `404`. Its session
+cookie is `Secure`, so the browser must reach it over HTTPS or on `localhost`.
+
+- **Link this Edge**: while the Edge is not linked, the sign-in page asks for
+  the DEVICE ID of the Edge Gateway and its API KEY. The Edge checks them
+  against the cloud before it keeps them, so linking needs internet.
+- **Sign in**: once the Edge is linked, the same page signs in with the same
+  DEVICE ID and API KEY. The Edge compares them with the stored ones, so
+  signing in works without internet. After five failed attempts within a
+  minute, it refuses every attempt until that minute has passed.
+- **Status**: the DEVICE ID of the Gateway, when the Edge was linked, the
+  health of the Edge, the time of the last synchronization cycle and
+  *Sign out*.
+- With `CLOUD_SYNC_ENABLED=false`, the dashboard only says that the
+  synchronization is disabled.
+
+The pages never show the API KEY back. A session ends after 30 idle minutes,
+after 8 hours, at *Sign out* or when the service restarts.
+
+When the API KEY is regenerated in the cloud, the cloud answers `401` to the old
+one: within one synchronization cycle the Edge unlinks itself, closes every
+session, and the sign-in page says when the cloud rejected the key. Link the
+Edge again with the new API KEY. Until then it keeps serving the nodes and
+storing their records as `PENDING`. A `403` does not unlink the Edge.
+
+In development, open `http://localhost:5000/dashboard/`: `.env.example` sets
+`DASHBOARD_PORT` to the same port as `PORT`. Browsers keep `Secure` cookies on
+`localhost`, but not over HTTP to an IP address, so the sign-in does not stick
+at `http://<IP>:5000/dashboard/`.
 
 ## API Contract
 

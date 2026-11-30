@@ -1,0 +1,19 @@
+{% extends "dashboard/base.html" %}
+{% block title %}Status{% endblock %}
+{% block content %}
+<h1>Status of the Edge</h1>
+<dl>
+  <dt>DEVICE ID</dt>
+  <dd>{{ link.device_id }}</dd>
+  <dt>Linked at</dt>
+  <dd>{{ link.linked_at.strftime("%Y-%m-%d %H:%M") }} UTC</dd>
+  <dt>Health</dt>
+  <dd>{{ health.status.value }}</dd>
+  <dt>Last synchronization</dt>
+  <dd>{% if health.cloud_sync.last_cycle_at %}{{ health.cloud_sync.last_cycle_at.strftime("%Y-%m-%d %H:%M") }} UTC{% else %}Not yet{% endif %}</dd>
+</dl>
+<form method="post" action="{{ url_for('dashboard.sign_out') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <button type="submit">Sign out</button>
+</form>
+{% endblock %}

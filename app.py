@@ -1,10 +1,10 @@
 """Flask application entry point for the QualiTrack Edge Service.
 
 This module wires together the ``flask_openapi3`` application, registers the IAM, Tracking and
-Sync bounded-context blueprints, the health blueprint and the command groups, configures the SQLite
-database, and composes the anti-corruption layers of Tracking and Sync with IAM and the
-cloud synchronization of the Sync context. The OpenAPI document and its viewers are served
-under ``/openapi/``.
+Sync bounded-context blueprints, the health blueprint, the dashboard and the command groups,
+configures the SQLite database, and composes the anti-corruption layers of Tracking and Sync
+with IAM and the cloud synchronization of the Sync context. The OpenAPI document and its viewers
+are served under ``/openapi/``.
 
 Typical usage::
 
@@ -24,6 +24,9 @@ from flask import jsonify, request
 from flask_openapi3 import Info, OpenAPI
 
 from config import load_config
+from dashboard.application.services import DashboardAccessService, LoginThrottle
+from dashboard.infrastructure.session_store import InMemorySessionStore
+from dashboard.interfaces.web import init_routes as init_dashboard_routes
 from iam.application.services import AuthApplicationService
 from iam.interfaces.cli import devices_cli
 from iam.interfaces.services import init_routes as init_iam_routes
@@ -175,6 +178,9 @@ def create_app() -> OpenAPI:
     if registry_gateway is not None:
         cloud_session.on_rejected_credentials(gateway_link_service.drop_rejected_link)
     gateway_link_service.restore()
+    app.extensions["dashboard_access_service"] = DashboardAccessService(
+        gateway_link_service, InMemorySessionStore(), LoginThrottle()
+    )
     device_registry_service = DeviceRegistryApplicationService(
         registry_gateway, SyncIamAntiCorruptionLayer(iam_authentication_service), monitored_device_repository
     )
@@ -222,6 +228,7 @@ def create_app() -> OpenAPI:
     init_tracking_routes(app)
     init_sync_routes(app)
     init_health_routes(app)
+    init_dashboard_routes(app)
 
     app.cli.add_command(devices_cli)
     app.cli.add_command(cloud_cli)
