@@ -200,6 +200,8 @@ class DashboardWebTestCase(unittest.TestCase):
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertIn("frame-ancestors 'none'", response.headers["Content-Security-Policy"])
         self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+        # Not no-referrer: under it browsers send Origin: null and the Origin guard refuses every form.
+        self.assertEqual(response.headers["Referrer-Policy"], "same-origin")
 
     def test_says_when_the_synchronization_is_disabled(self):
         response = create_app().test_client().get("/dashboard/", base_url=BASE_URL)

@@ -28,7 +28,8 @@ _SECURITY_HEADERS = {
         "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
     ),
     "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "no-referrer",
+    # same-origin, not no-referrer: under no-referrer browsers send Origin: null on the forms of the dashboard.
+    "Referrer-Policy": "same-origin",
 }
 
 
