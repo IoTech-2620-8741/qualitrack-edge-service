@@ -380,8 +380,13 @@ class GatewayLinkApplicationService:
         self._clock = clock or (lambda: datetime.now(UTC))
         # The scheduler thread drops links while request threads link and unlink.
         self._lock = threading.Lock()
+        self._rejected_at: datetime | None = None
+
+    @property
+    def rejected_at(self) -> datetime | None:
+        """When the cloud rejected the stored credentials; ``None`` after the next link."""
         # shortcut: the rejection notice lives in memory and a restart forgets it; the link itself is already gone.
-        self.rejected_at: datetime | None = None
+        return self._rejected_at
 
     @property
     def enabled(self) -> bool:
@@ -422,7 +427,7 @@ class GatewayLinkApplicationService:
             self._gateway_link_repository.save(link)
             self._credential_gateway.activate(device_id, api_key)
             self._monitored_device_repository.replace_all(devices)
-            self.rejected_at = None
+            self._rejected_at = None
         return link
 
     def accepts(self, device_id: str, api_key: str) -> bool:
@@ -457,7 +462,7 @@ class GatewayLinkApplicationService:
             self._gateway_link_repository.delete()
             if self._credential_gateway is not None:
                 self._credential_gateway.deactivate()
-            self.rejected_at = self._clock()
+            self._rejected_at = self._clock()
         LOGGER.warning(
             "The cloud rejected the credentials of Edge Gateway %s; "
             "the Edge was unlinked until someone links it again in the dashboard",
