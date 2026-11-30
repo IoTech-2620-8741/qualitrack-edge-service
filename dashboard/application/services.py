@@ -76,7 +76,7 @@ class DashboardAccessService:
         if link is None or not self._edge_link.accepts(device_id, api_key):
             self._throttle.record_failure()
             raise SignInRejected("The credentials do not match the Edge Gateway of this Edge.")
-        session = OperatorSession.start((device_id, api_key), link.linked_at, self._clock())
+        session = OperatorSession.start(link.linked_at, self._clock())
         self._session_store.add(session)
         return session
 
@@ -91,8 +91,7 @@ class DashboardAccessService:
         link = self._edge_link.current()
         # A key the cloud rejects ends every session here: Sync drops the link, and a new link, even with the
         # same credentials, has another linked_at. Equality, not order, so the two clocks never meet.
-        if (session.is_active(now) and link is not None and link.linked_at == session.linked_at
-                and self._edge_link.accepts(*session.credentials)):
+        if session.is_active(now) and link is not None and link.linked_at == session.linked_at:
             session = session.touched(now)
             self._session_store.save(session)
             return session

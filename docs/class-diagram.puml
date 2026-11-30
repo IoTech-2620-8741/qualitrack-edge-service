@@ -405,7 +405,8 @@ package "Dashboard Bounded Context" #FFFBDE {
       +csrf_token: str
       +created_at: datetime
       +last_seen_at: datetime
-      +start(credentials, now): OperatorSession
+      +linked_at: datetime
+      +start(linked_at, now): OperatorSession
       +is_active(now): bool
       +touched(now): OperatorSession
     }

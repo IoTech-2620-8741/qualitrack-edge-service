@@ -18,13 +18,25 @@ class FakeEdgeLink:
     """The anti-corruption layer of the dashboard over Sync, with the link in memory."""
 
     def __init__(self, stored=None):
+        self._links = 0
         self.stored = stored
         self.linked = []
         self.unlinked = 0
         self.link_error = None
 
+    @property
+    def stored(self):
+        return self._stored
+
+    @stored.setter
+    def stored(self, credentials):
+        # As in Sync, every link has its own moment, even with the same credentials.
+        self._stored = credentials
+        self._links += 1
+        self.linked_at = LINKED_AT + timedelta(minutes=self._links)
+
     def current(self):
-        return EdgeLink(self.stored[0], LINKED_AT) if self.stored else None
+        return EdgeLink(self.stored[0], self.linked_at) if self.stored else None
 
     def accepts(self, device_id, api_key):
         return self.stored == (device_id, api_key)
@@ -73,6 +85,8 @@ class DashboardAccessTestCase(unittest.TestCase):
     def test_the_first_sign_in_links_the_edge(self):
         session = self.service.sign_in(*CREDENTIALS)
         self.assertEqual(self.fake.linked, [CREDENTIALS])
+        # The session keeps the moment of the link, never the API KEY.
+        self.assertNotIn(CREDENTIALS[1], [str(value) for value in vars(session).values()])
         self.assertNotEqual(session.token, session.csrf_token)
         self.assertEqual(len(session.token), 43)
 
@@ -142,7 +156,7 @@ class DashboardAccessTestCase(unittest.TestCase):
 class InMemorySessionStoreTestCase(unittest.TestCase):
     def test_saving_a_removed_session_does_not_bring_it_back(self):
         store = InMemorySessionStore()
-        session = OperatorSession.start(CREDENTIALS, LINKED_AT, datetime(2026, 1, 1, tzinfo=UTC))
+        session = OperatorSession.start(LINKED_AT, datetime(2026, 1, 1, tzinfo=UTC))
         store.add(session)
         store.remove(session.token)
         store.save(session)
