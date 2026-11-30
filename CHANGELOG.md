@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The dashboard (`/dashboard/`), with a single page to link the Edge and to sign in with the DEVICE ID and the API KEY of its Edge Gateway (signing in also works without internet), and to sign out (ADR-0019).
 - The Edge unlinks itself and closes the dashboard sessions when the cloud rejects its API KEY (ADR-0019).
 - Registering the nodes the cloud assigns, showing their API key once, and unlinking the Edge from the dashboard (ADR-0020).
+- The `caddy` service, which serves the dashboard over HTTPS on port 443, the `EDGE_HOSTNAME` setting and the internal port 8000 of the dashboard. The nodes keep using HTTP on port 5000 (ADR-0021).
 
 ### Changed
 

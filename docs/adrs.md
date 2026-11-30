@@ -317,6 +317,7 @@ the shape of each request at the HTTP boundary.
 
 - **Status**: Accepted
 - **Date**: 2026-11-03
+- **Amended by**: ADR-0021, which adds Caddy to serve the dashboard over HTTPS
 
 ### Context
 
@@ -801,3 +802,43 @@ Edge.
 
 - A free form like `flask devices register`: it allows typing mistakes that the
   cloud later does not recognize.
+
+## ADR-0021: Serve the dashboard only over HTTPS through Caddy
+
+- **Status**: Accepted
+- **Date**: 2026-11-29
+- **Amends**: ADR-0010
+
+### Context
+
+The dashboard (ADR-0019, ADR-0020) asks for the API KEY of the Edge Gateway and
+shows the API keys of the nodes, so it must not travel in clear over the LAN.
+The nodes, in contrast, call the Edge over plain HTTP on port 5000 and their
+firmware does not change.
+
+### Decision
+
+- Caddy, with `tls internal`, listens on port 443 and forwards to port 8000 of
+  `qualitrack-edge`, which is not published on the station.
+- Gunicorn listens without TLS on port 5000 (the nodes) and on port 8000 (Caddy).
+- The dashboard answers only on `DASHBOARD_PORT`, so on port 5000 it is a 404.
+- `EDGE_HOSTNAME`, the address of the station, is the name of the certificate.
+- The dashboard is plain HTML without JavaScript. This departs from the HTMX
+  dashboard that ADR-023 of the Nano Framework imagines: fewer parts, and no
+  live updates are needed.
+
+### Consequences
+
+- The nodes do not change.
+- Each technician installs `root.crt` of Caddy once; if the volume `caddy-data`
+  is deleted, it must be installed again.
+- Port 443 of the Raspberry Pi must be free.
+- The API keys of the nodes still travel in clear over the LAN, as before.
+- Without JavaScript, an open page does not learn that the session ended until
+  the next click or reload.
+
+### Alternatives considered
+
+- TLS in Gunicorn: it applies to all its ports and would cut off the nodes.
+- A self-signed certificate without a CA: browsers warn again at every renewal.
+- Let's Encrypt: it needs a public domain.

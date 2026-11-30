@@ -366,7 +366,9 @@ the service `qualitrack-edge`: the Edge REST API on Gunicorn with one worker
 process, as SQLite and the synchronization thread expect, which also starts the
 background synchronization with the cloud. The named volume `qualitrack-data`
 keeps the SQLite database, so the readings survive a restart or the recreation
-of the container. The container restarts with the station.
+of the container. The service `caddy` serves the dashboard over HTTPS on port
+`443` and forwards it to port `8000` of the Edge, which is not published
+(ADR-0021). The containers restart with the station.
 
 ### 1. Configure the station
 
@@ -375,10 +377,14 @@ cp .env.example .env.production
 ```
 
 In `.env.production`, set `TEST_DEVICE_ID` (required by the settings even
-without the test node) and the `CLOUD_*` settings of the Edge Gateway, with
-an `https` URL. `docker-compose.yml` fixes the production values: `APP_ENV`,
-`DEBUG=false`, `SEED_TEST_DEVICE=false`, `DATABASE_PATH=/data/edge.db`, `HOST`
-and `PORT`. Keep `.env.production` out of version control.
+without the test node), `EDGE_HOSTNAME` (the address of the station that the
+technicians type in the browser, for example `192.168.1.50`) and
+`CLOUD_SYNC_ENABLED` and `CLOUD_BASE_URL`, with an `https` URL. The Edge
+Gateway credentials are not settings: the technician links the Gateway from the
+dashboard after the first start (step 3). `docker-compose.yml` fixes the
+production values: `APP_ENV`, `DEBUG=false`, `SEED_TEST_DEVICE=false`,
+`DATABASE_PATH=/data/edge.db`, `HOST`, `PORT` and `DASHBOARD_PORT=8000`. Keep
+`.env.production` out of version control.
 
 ### 2. Start the service
 
@@ -388,14 +394,30 @@ docker compose logs -f qualitrack-edge
 ```
 
 The Edge listens on port `5000` of the station; the nodes use
-`http://<station address>:5000/api/v1`. Docker checks
+`http://<station address>:5000/api/v1`, over plain HTTP as always. Port `443`
+of the station must be free for Caddy. Docker checks
 `GET /api/v1/health` every 30 seconds: `docker compose ps` shows the container
 as `healthy`, or `unhealthy` when the database cannot be read. Docker does not
 restart an unhealthy container by itself; check `docker compose logs`.
 
-### 3. Register the nodes and check the cloud
+### 3. Trust the certificate and link the Gateway
 
-The `flask` commands run inside the container:
+Caddy signs the certificate of `EDGE_HOSTNAME` with its own local CA. Export the
+root of that CA once and install it in the browser of each technician:
+
+```sh
+docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt ./qualitrack-edge-root.crt
+```
+
+If the volume `caddy-data` is deleted, Caddy creates a new CA and the root must
+be installed again. Then open `https://<EDGE_HOSTNAME>/dashboard/` and link the
+Edge Gateway at `https://<EDGE_HOSTNAME>/dashboard/sign-in`, with its DEVICE ID
+and API KEY (see Dashboard).
+
+### 4. Register the nodes and check the cloud
+
+The nodes can be registered from the dashboard, or with the `flask` commands,
+which run inside the container:
 
 ```sh
 docker compose exec qualitrack-edge flask --app app devices register ENV-001 ENVIRONMENTAL_DEVICE
@@ -404,12 +426,18 @@ docker compose exec qualitrack-edge flask --app app cloud sync
 docker compose exec qualitrack-edge flask --app app cloud pending
 ```
 
-### 4. Update the service
+### 5. Update the service
 
 ```sh
 git pull
 docker compose up -d --build
 ```
+
+To update from 1.1.1, set `EDGE_HOSTNAME` in `.env.production` before
+`docker compose up -d --build`. `CLOUD_DEVICE_ID` and `CLOUD_API_KEY` are no
+longer read and can be removed from it. After the update, link the Edge once
+from the dashboard (step 3); until then it keeps serving the nodes and stores
+their telemetry as `PENDING`.
 
 `docker compose down` stops the service and keeps the volume; only
 `docker compose down -v` deletes the database. The CI builds the image for
