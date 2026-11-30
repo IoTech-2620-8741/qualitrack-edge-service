@@ -40,11 +40,13 @@ class CloudSyncScheduler:
         interval_seconds: int,
         tasks: list[tuple[str, Callable[[], object]]],
         clock: Callable[[], datetime] | None = None,
+        ready: Callable[[], bool] | None = None,
     ):
         if interval_seconds < 1:
             raise ValueError("The synchronization interval must be at least one second")
         self._interval_seconds = interval_seconds
         self._tasks = tasks
+        self._ready = ready
         self._clock = clock or (lambda: datetime.now(UTC))
         self._stopped = threading.Event()
         self._thread: threading.Thread | None = None
@@ -79,6 +81,8 @@ class CloudSyncScheduler:
         The time of each task and of the whole cycle is logged, so a cycle
         that takes longer than the interval shows that the Edge falls behind.
 
+        Tasks stop running as soon as ``ready`` is false.
+
         Returns:
             The result of each task by name, or the exception it raised.
         """
@@ -86,6 +90,10 @@ class CloudSyncScheduler:
         cycle_started = time.monotonic()
         durations = []
         for name, task in self._tasks:
+            # shortcut: the purge waits for the link too; pending records are never purged, so nothing is lost while the Edge is unlinked.
+            if not self._is_ready():
+                LOGGER.debug("Cloud synchronization skipped: the Edge is not linked to an Edge Gateway")
+                break
             task_started = time.monotonic()
             try:
                 with db.connection_context():
@@ -105,6 +113,15 @@ class CloudSyncScheduler:
             failed_tasks=tuple(name for name, result in results.items() if isinstance(result, Exception)),
         )
         return results
+
+    def _is_ready(self) -> bool:
+        if self._ready is None:
+            return True
+        try:
+            return bool(self._ready())
+        except Exception:  # noqa: BLE001 - the thread must survive a failing link check
+            LOGGER.exception("Cloud synchronization link check failed")
+            return False
 
     def start(self) -> None:
         """Start the background thread; calling it again does nothing."""

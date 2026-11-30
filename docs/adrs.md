@@ -26,7 +26,8 @@ Each record includes:
 - **Status**: Accepted
 - **Date**: 2026-11-03
 - **Amended by**: ADR-0015, which moves the cloud synchronization to the Sync context;
-  ADR-0017, which gives Shared an interfaces layer for the health of the Edge
+  ADR-0017, which gives Shared an interfaces layer for the health of the Edge;
+  ADR-0019, which adds the Dashboard context for the operators of the station
 
 ### Context
 
@@ -133,6 +134,7 @@ Edge (`sensorExternalId`).
 
 - **Status**: Accepted
 - **Date**: 2026-11-03
+- **Amended by**: ADR-0020, which also lets a signed-in operator register the nodes from the dashboard
 
 ### Context
 
@@ -316,6 +318,7 @@ the shape of each request at the HTTP boundary.
 
 - **Status**: Accepted
 - **Date**: 2026-11-03
+- **Amended by**: ADR-0021, which adds Caddy to serve the dashboard over HTTPS
 
 ### Context
 
@@ -479,6 +482,7 @@ laboratory), the registry of that cycle stops and the local copy is kept.
 - **Date**: 2026-11-10
 - **Supersedes**: ADR-0005 and ADR-0013
 - **Amends**: ADR-0011
+- **Amended by**: ADR-0019, which moves the credentials of the Edge Gateway from the settings to the dashboard
 
 ### Context
 
@@ -625,6 +629,7 @@ registered again; `flask devices rotate-key` replaces it with a SHA-256 one.
 - **Status**: Accepted
 - **Date**: 2026-11-14
 - **Amends**: ADR-0001
+- **Amended by**: ADR-0019, which also counts an Edge that is not linked as `degraded`
 
 ### Context
 
@@ -713,3 +718,136 @@ whichever header brings it.
   a copy of the framework instead of the one in the Arduino Library Manager.
 - Accepting only `Authorization`, which would break the nodes and scripts that
   already send `X-API-Key`.
+
+## ADR-0019: Link the Edge to its Edge Gateway from the dashboard
+
+- **Status**: Accepted
+- **Date**: 2026-11-29
+- **Amends**: ADR-0001, ADR-0014, ADR-0017
+
+### Context
+
+The credentials of the Edge Gateway lived in `.env.production`, so linking or
+changing them meant editing the station over SSH. The cloud shows the API key
+once, and only to a QA_MANAGER or an ADMIN. Rotating it replaces the hash at
+once: from then on the old key gets a 401.
+
+### Decision
+
+- The link is kept in the `gateway_links` table, in plain
+  text, because the Edge sends it to the cloud. The key of each node is still
+  stored hashed.
+- The Edge checks the credentials against `/iot-devices` before keeping them,
+  and refuses them when the cloud does not answer.
+- Signing in to the dashboard compares the credentials with the stored ones, so
+  it works without internet.
+- A 401 from the cloud to a request made with the stored credentials unlinks the
+  Edge and ends every dashboard session. The technician links it again with the
+  new key. The scheduler and `flask cloud sync` detect it. A 403 does not unlink.
+- Unlinking, by hand or because of a 401, keeps the nodes, the profiles, the
+  registry and the pending records.
+- A new Dashboard context serves the operators. It reaches Sync and IAM only
+  through its anti-corruption layers in `dashboard/integration`, which call
+  their application services and translate the link and the nodes into its own
+  `EdgeLink` and `Node`. It may use `shared.infrastructure`, and no context
+  imports `dashboard`.
+- `/api/v1/health` reports `cloud_sync.linked`. The `degraded` rule of ADR-0017
+  also covers an enabled synchronization while the Edge is not linked.
+
+### Consequences
+
+- The database and its backups contain the key.
+- The key is shared: the Edge does not know which person did each thing.
+- To change the Gateway, unlink first.
+- After the update, the Edge must be linked once.
+- A rotated key is detected within one synchronization cycle at most. Without
+  internet it is not detected, and the old key still signs in.
+- If the cloud answered 401 by mistake, the Edge must be linked again. If nobody
+  saved the key, it must be rotated in the cloud.
+- MAJOR 2.0.0.
+
+### Alternatives considered
+
+- Sign in with a cloud username and password: it depends on internet, and the
+  Edge does not know its laboratory before it is linked.
+- Keep the settings as an alternative: two sources of truth, and an unlink would
+  not last through a restart.
+- Accept the rotated key at sign-in without unlinking: with the 401 detection it
+  would be a second path for the same case.
+
+## ADR-0020: Register the nodes from the dashboard
+
+- **Status**: Accepted
+- **Date**: 2026-11-29
+- **Amends**: ADR-0004
+
+### Context
+
+Registering a node required SSH to the station to run `flask devices register`,
+and a technician had to type the identifier and the type of the node by hand.
+The dashboard (ADR-0019) already knows which nodes the cloud assigns to this
+Edge.
+
+### Decision
+
+- An operator with a session registers only nodes of the cloud registry, with
+  the rule of `enroll_device`: the identifier and type match, the node is
+  `OPERATIONAL` and in an environment.
+- The dashboard lists the nodes the cloud assigns, their type, status and
+  whether they are registered or revoked in IAM, and offers *Register* only for
+  the ones that can be registered.
+- The key of the node is shown once, in a page sent with `Cache-Control:
+  no-store`. It is never in `index.html` or in a redirect URL.
+- `flask devices` stays as it was. Rotating and revoking keys stay in the CLI.
+- The dashboard also unlinks the Edge, after the operator types the DEVICE ID of
+  the Edge Gateway.
+
+### Consequences
+
+- The key of a node travels once over HTTPS to the browser of the operator.
+- Registration no longer needs SSH.
+
+### Alternatives considered
+
+- A free form like `flask devices register`: it allows typing mistakes that the
+  cloud later does not recognize.
+
+## ADR-0021: Serve the dashboard only over HTTPS through Caddy
+
+- **Status**: Accepted
+- **Date**: 2026-11-29
+- **Amends**: ADR-0010
+
+### Context
+
+The dashboard (ADR-0019, ADR-0020) asks for the API KEY of the Edge Gateway and
+shows the API keys of the nodes, so it must not travel in clear over the LAN.
+The nodes, in contrast, call the Edge over plain HTTP on port 5000 and their
+firmware does not change.
+
+### Decision
+
+- Caddy, with `tls internal`, listens on port 443 and forwards to port 8000 of
+  `qualitrack-edge`, which is not published on the station.
+- Gunicorn listens without TLS on port 5000 (the nodes) and on port 8000 (Caddy).
+- The dashboard answers only on `DASHBOARD_PORT`, so on port 5000 it is a 404.
+- `EDGE_HOSTNAME`, the address of the station, is the name of the certificate.
+- The dashboard is plain HTML without JavaScript. This departs from the HTMX
+  dashboard that ADR-023 of the Nano Framework imagines: fewer parts, and no
+  live updates are needed.
+
+### Consequences
+
+- The nodes do not change.
+- Each technician installs `root.crt` of Caddy once; if the volume `caddy-data`
+  is deleted, it must be installed again.
+- Port 443 of the Raspberry Pi must be free.
+- The API keys of the nodes still travel in clear over the LAN, as before.
+- Without JavaScript, an open page does not learn that the session ended until
+  the next click or reload.
+
+### Alternatives considered
+
+- TLS in Gunicorn: it applies to all its ports and would cut off the nodes.
+- A self-signed certificate without a CA: browsers warn again at every renewal.
+- Let's Encrypt: it needs a public domain.

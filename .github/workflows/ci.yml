@@ -19,15 +19,15 @@ jobs:
       - run: python -m unittest -v
 
   # Runs the docker-compose.yml of the local station: Gunicorn, the health
-  # check, the devices commands, the reception of a reading and the
-  # qualitrack-data volume.
+  # check, the devices commands, the reception of a reading, the
+  # qualitrack-data volume and the dashboard over HTTPS through Caddy.
   docker:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Settings of the station
         run: |
-          printf 'TEST_DEVICE_ID=ENV-001\nCLOUD_SYNC_ENABLED=false\n' > .env.production
+          printf 'TEST_DEVICE_ID=ENV-001\nCLOUD_SYNC_ENABLED=false\nEDGE_HOSTNAME=localhost\n' > .env.production
       - name: Start the service
         run: docker compose up -d --build
       - name: Smoke test
@@ -68,6 +68,27 @@ jobs:
             sleep 2
           done
           test "$health" = "healthy"
+          # The dashboard never answers on the port of the nodes, whatever the Host header says.
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:5000/dashboard/)" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: localhost:8000' http://localhost:5000/dashboard/)" = 404
+          # Through Caddy, over HTTPS signed by its local CA; Caddy needs a moment to create the CA and the certificate.
+          code=000
+          for attempt in $(seq 1 30); do
+            if docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt root.crt 2>/dev/null; then
+              code=$(curl -s -o /dev/null -w '%{http_code}' --cacert root.crt https://localhost/dashboard/) || true
+              [ "$code" = 200 ] && break
+            fi
+            sleep 1
+          done
+          test "$code" = 200
+          # Caddy must pass the browser's Host through, or the Origin guard refuses every dashboard form.
+          test "$(curl -s -o /dev/null -w '%{http_code}' --cacert root.crt -X POST \
+            -H 'Origin: https://localhost' https://localhost/dashboard/sign-in)" = 303
+          test "$(curl -s -o /dev/null -w '%{http_code}' --cacert root.crt -X POST \
+            https://localhost/dashboard/sign-in)" = 403
+          # A node still signs in on port 5000 with Caddy running.
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$url/auth/sign-in" \
+            -H 'Content-Type: application/json' -H "X-API-Key: $key" -d '{"device_id":"CNT-001"}')" = 200
       - name: Stop the service
         if: always()
         run: docker compose down -v

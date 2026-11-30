@@ -293,6 +293,13 @@ package "Sync Bounded Context" #F0E6FF {
       +is_in_environment: bool
     }
 
+    class GatewayLink {
+      +device_id: str
+      +api_key: str
+      +linked_at: datetime
+      +accepts(device_id, api_key): bool
+    }
+
     interface "MonitoredDeviceRepository\n<<Protocol>>" as IMonitoredDeviceRepository {
       +find_by_device_id(device_id): MonitoredDevice | None
       +find_all(): list[MonitoredDevice]
@@ -333,6 +340,13 @@ package "Sync Bounded Context" #F0E6FF {
       +send_actuation_event(device, event): SyncStatus
     }
 
+    class GatewayLinkApplicationService {
+      +current(): GatewayLink | None
+      +link(device_id, api_key): GatewayLink
+      +accepts(device_id, api_key): bool
+      +unlink()
+    }
+
     class CloudSynchronizationDisabled
     class DeviceEnrollmentNotAllowed
     class DeviceAlreadyEnrolled
@@ -349,6 +363,12 @@ package "Sync Bounded Context" #F0E6FF {
   package "infrastructure" as sync_infrastructure #DDC9FF {
     class MonitoredDeviceModel <<Peewee Model>>
     class "MonitoredDeviceRepository\n(implementation)" as MonitoredDeviceRepositoryImpl
+
+    class CloudCredentialGateway {
+      +verify(device_id, api_key): list[MonitoredDevice]
+      +activate(device_id, api_key)
+      +deactivate()
+    }
 
     class CloudDeviceRegistryGateway {
       +fetch_devices(): list[MonitoredDevice]
@@ -378,6 +398,90 @@ package "Sync Bounded Context" #F0E6FF {
   }
 }
 
+package "Dashboard Bounded Context" #FFFBDE {
+  package "domain" as dashboard_domain #FFFCE8 {
+    class OperatorSession {
+      +token: str
+      +csrf_token: str
+      +created_at: datetime
+      +last_seen_at: datetime
+      +linked_at: datetime
+      +start(linked_at, now): OperatorSession
+      +is_active(now): bool
+      +touched(now): OperatorSession
+    }
+
+    class EdgeLink {
+      +device_id: str
+      +linked_at: datetime
+    }
+
+    class Node {
+      +device_id: str
+      +device_type: str
+      +status: str
+      +state: NodeState
+    }
+
+    class EdgeStatus {
+      +link: EdgeLink
+      +health: str
+      +last_cycle_at: datetime | None
+      +nodes: tuple[Node]
+      +not_in_cloud: tuple[str]
+    }
+  }
+
+  package "integration" as dashboard_integration #FFF6CC {
+    class "SyncAntiCorruptionLayer" as DashboardSyncAcl {
+      +current(): EdgeLink | None
+      +accepts(device_id, api_key): bool
+      +link(device_id, api_key): EdgeLink
+      +unlink()
+      +assigned_nodes(): list[Node]
+      +register_node(device_id, device_type): str
+    }
+
+    class "IamAntiCorruptionLayer" as DashboardIamAcl {
+      +registered_nodes(): dict[str, bool]
+    }
+  }
+
+  package "application" as dashboard_application #FFF8D5 {
+    class LoginThrottle {
+      +check()
+      +record_failure()
+    }
+
+    class DashboardAccessService {
+      +sign_in(device_id, api_key): OperatorSession
+      +session(token): OperatorSession | None
+      +sign_out(token)
+      +unlink()
+    }
+
+    class EdgeAdministrationService {
+      +current_link(): EdgeLink | None
+      +status(): EdgeStatus | None
+      +register_node(device_id, device_type): str
+    }
+  }
+
+  package "infrastructure" as dashboard_infrastructure #FFF3C1 {
+    class InMemorySessionStore
+  }
+
+  package "interfaces" as dashboard_interfaces #FFEEAE {
+    class dashboard_web <<Blueprint>> {
+      +GET /dashboard/
+      +POST /dashboard/sign-in
+      +POST /dashboard/sign-out
+      +POST /dashboard/nodes
+      +POST /dashboard/unlink
+    }
+  }
+}
+
 package "Shared" #E8FFE8 {
   package "infrastructure" as shared_infrastructure #DDF5DD {
     class db <<SqliteDatabase>> {
@@ -385,13 +489,18 @@ package "Shared" #E8FFE8 {
     }
 
     class CloudSession {
-      +__init__(base_url, device_id, api_key, http_client=None)
+      +__init__(base_url, device_id=None, api_key=None, http_client=None)
+      +is_linked: bool
       +device_id: str
+      +set_credentials(device_id, api_key)
+      +clear_credentials()
+      +with_credentials(device_id, api_key): CloudSession
+      +on_rejected_credentials(callback)
       +request(method, path, json=None): Response
     }
 
     class CloudSyncScheduler {
-      +__init__(interval_seconds, tasks, clock=None)
+      +__init__(interval_seconds, tasks, clock=None, ready=None)
       +interval_seconds: int
       +is_running: bool
       +started_at: datetime | None
@@ -409,7 +518,7 @@ package "Shared" #E8FFE8 {
     class CloudRequestError
 
     class EdgeHealthCheck {
-      +__init__(database_check, scheduler, clock=None)
+      +__init__(database_check, scheduler, clock=None, linked=None)
       +report(): HealthReport
     }
 
@@ -425,6 +534,7 @@ package "Shared" #E8FFE8 {
       +last_cycle_at: datetime | None
       +failed_tasks: tuple[str, ...]
       +behind: bool
+      +linked: bool
       +degraded: bool
     }
 
@@ -500,6 +610,21 @@ MonitoredDeviceRepositoryImpl ..|> IMonitoredDeviceRepository
 MonitoredDeviceRepositoryImpl --> MonitoredDeviceModel
 MonitoredDeviceModel --> db
 cloud_cli --> DeviceRegistryApplicationService : invokes
+GatewayLinkApplicationService --> GatewayLink : keeps
+GatewayLinkApplicationService --> CloudCredentialGateway : verifies the credentials through
+DashboardAccessService --> DashboardSyncAcl : links and unlinks through
+DashboardAccessService --> LoginThrottle
+DashboardAccessService --> InMemorySessionStore : keeps the sessions
+DashboardAccessService ..> OperatorSession : opens
+EdgeAdministrationService --> DashboardSyncAcl : reads the link and the nodes
+EdgeAdministrationService --> DashboardIamAcl : reads the registered nodes
+EdgeAdministrationService --> EdgeHealthCheck : reads the health
+EdgeAdministrationService ..> EdgeStatus : builds
+DashboardSyncAcl --> GatewayLinkApplicationService : translates the link of
+DashboardSyncAcl --> DeviceRegistryApplicationService : translates the nodes of
+DashboardIamAcl --> AuthApplicationService : translates the devices of
+dashboard_web --> DashboardAccessService : invokes
+dashboard_web --> EdgeAdministrationService : invokes
 sync_api --> DeviceRegistryApplicationService : enrolls through
 cloud_cli --> ProfileSynchronizationApplicationService : invokes
 cloud_cli --> EnvironmentalProfileApplicationService : lists the profiles
@@ -552,6 +677,9 @@ create_app ..> TelemetrySynchronizationApplicationService : composes
 create_app ..> CloudSession : composes when CLOUD_SYNC_ENABLED
 create_app ..> CloudSyncScheduler : registry, profiles, telemetry
 create_app ..> EdgeHealthCheck : composes
+create_app ..> DashboardAccessService : composes
+create_app ..> EdgeAdministrationService : composes
+create_app ..> dashboard_web : registers
 create_app ..> iam_api : registers
 create_app ..> tracking_api : registers
 create_app ..> sync_api : registers

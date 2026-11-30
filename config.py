@@ -17,10 +17,9 @@ class AppConfig(TypedDict):
     TEST_DEVICE_API_KEY: str | None
     HOST: str
     PORT: int
+    DASHBOARD_PORT: int
     CLOUD_SYNC_ENABLED: bool
     CLOUD_API_URL: str | None
-    CLOUD_DEVICE_ID: str | None
-    CLOUD_API_KEY: str | None
     CLOUD_SYNC_INTERVAL_SECONDS: int | None
     SYNCED_RETENTION_DAYS: int
     REJECTED_RETENTION_DAYS: int
@@ -68,12 +67,10 @@ def load_config(project_root: Path) -> AppConfig:
     if not database.is_absolute():
         database = project_root / database
 
-    try:
-        port = int(_required(values, "PORT"))
-    except ValueError as error:
-        raise ValueError("PORT must be an integer") from error
-    if not 1 <= port <= 65535:
-        raise ValueError("PORT must be between 1 and 65535")
+    port = _port(_required(values, "PORT"), "PORT")
+    dashboard_port = _port(values.get("DASHBOARD_PORT") or "8000", "DASHBOARD_PORT")
+    if environment_name == "production" and dashboard_port == port:
+        raise ValueError("DASHBOARD_PORT must differ from PORT in production")
 
     api_key = values.get("TEST_DEVICE_API_KEY", "").strip() or None
     if seed_test_device and not api_key:
@@ -98,6 +95,7 @@ def load_config(project_root: Path) -> AppConfig:
         "TEST_DEVICE_API_KEY": api_key,
         "HOST": host,
         "PORT": port,
+        "DASHBOARD_PORT": dashboard_port,
         "SYNCED_RETENTION_DAYS": synced_retention_days,
         "REJECTED_RETENTION_DAYS": rejected_retention_days,
         **cloud,
@@ -107,8 +105,7 @@ def load_config(project_root: Path) -> AppConfig:
 def _cloud_settings(values: dict[str, str], environment_name: str) -> dict:
     """Validate Edge Gateway cloud connection settings.
 
-    The Edge authenticates using its external device identifier
-    and the API key issued by the QualiTrack Platform IAM.
+    The Edge Gateway credentials are not settings: they are linked in the dashboard.
 
     Args:
         values: Environment configuration values.
@@ -130,8 +127,6 @@ def _cloud_settings(values: dict[str, str], environment_name: str) -> dict:
         return {
             "CLOUD_SYNC_ENABLED": False,
             "CLOUD_API_URL": None,
-            "CLOUD_DEVICE_ID": None,
-            "CLOUD_API_KEY": None,
             "CLOUD_SYNC_INTERVAL_SECONDS": None,
         }
 
@@ -155,14 +150,6 @@ def _cloud_settings(values: dict[str, str], environment_name: str) -> dict:
 
     if environment_name == "production" and parsed_url.scheme != "https":
         raise ValueError("CLOUD_API_URL must use https in production")
-    device_id = _required(values, "CLOUD_DEVICE_ID").strip()
-    api_key = _required(values, "CLOUD_API_KEY").strip()
-
-    if not device_id:
-        raise ValueError("CLOUD_DEVICE_ID cannot be empty")
-
-    if not api_key:
-        raise ValueError("CLOUD_API_KEY cannot be empty")
 
     try:
         interval = int(
@@ -181,10 +168,19 @@ def _cloud_settings(values: dict[str, str], environment_name: str) -> dict:
     return {
         "CLOUD_SYNC_ENABLED": True,
         "CLOUD_API_URL": url,
-        "CLOUD_DEVICE_ID": device_id,
-        "CLOUD_API_KEY": api_key,
         "CLOUD_SYNC_INTERVAL_SECONDS": interval,
     }
+
+
+def _port(value: str, name: str) -> int:
+    """Return a TCP port or report why ``value`` is not one."""
+    try:
+        port = int(value)
+    except ValueError as error:
+        raise ValueError(f"{name} must be an integer") from error
+    if not 1 <= port <= 65535:
+        raise ValueError(f"{name} must be between 1 and 65535")
+    return port
 
 
 def _retention_days(values: dict[str, str], name: str, default: int) -> int:

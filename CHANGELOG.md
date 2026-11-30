@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The `DASHBOARD_PORT` setting.
+- The dashboard (`/dashboard/`), with a single page to link the Edge and to sign in with the DEVICE ID and the API KEY of its Edge Gateway (signing in also works without internet), and to sign out (ADR-0019).
+- The Edge unlinks itself and closes the dashboard sessions when the cloud rejects its API KEY (ADR-0019).
+- Registering the nodes the cloud assigns, showing their API key once, and unlinking the Edge from the dashboard (ADR-0020).
+- The `caddy` service, which serves the dashboard over HTTPS on port 443, the `EDGE_HOSTNAME` setting and the internal port 8000 of the dashboard. The nodes keep using HTTP on port 5000 (ADR-0021).
+
+### Changed
+
+- `/api/v1/health` reports `cloud_sync.linked` and stays `degraded` while the Edge is not linked.
+
+### Removed
+
+- The `CLOUD_DEVICE_ID` and `CLOUD_API_KEY` settings. Copy their values before removing them: they are the DEVICE ID and the API KEY to type in the dashboard, and the cloud shows the key only once. An Edge that updates from 1.1.1 keeps serving the nodes and stores their telemetry as `PENDING` until it is linked in the dashboard (ADR-0019).
+
 ## [1.1.1] - 2026-11-28
 
 ### Changed

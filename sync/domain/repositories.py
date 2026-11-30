@@ -2,7 +2,7 @@
 
 from typing import Protocol
 
-from sync.domain.entities import MonitoredDevice
+from sync.domain.entities import GatewayLink, MonitoredDevice
 
 
 class MonitoredDeviceRepository(Protocol):
@@ -18,4 +18,20 @@ class MonitoredDeviceRepository(Protocol):
 
     def replace_all(self, devices: list[MonitoredDevice]) -> None:
         """Make the local copy equal to the devices the cloud registers."""
+        ...
+
+
+class GatewayLinkRepository(Protocol):
+    """Persistence contract for the link of the Edge with its Gateway."""
+
+    def find(self) -> GatewayLink | None:
+        """Load the link, or ``None`` while the Edge is not linked."""
+        ...
+
+    def save(self, link: GatewayLink) -> None:
+        """Keep the link, replacing the one that exists."""
+        ...
+
+    def delete(self) -> None:
+        """Forget the link."""
         ...

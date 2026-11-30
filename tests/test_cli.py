@@ -1,4 +1,6 @@
+import os
 import unittest
+from unittest.mock import patch
 
 from app import create_app
 
@@ -86,6 +88,17 @@ class DevicesCliTestCase(unittest.TestCase):
                 result = self.invoke(command, "CNT-404")
                 self.assertEqual(result.exit_code, 1)
                 self.assertIn("Device not found", result.output)
+
+
+class CloudCliTestCase(unittest.TestCase):
+    def test_cloud_sync_asks_to_link_the_edge_first(self):
+        with patch.dict(os.environ, {"CLOUD_SYNC_ENABLED": "true",
+                                     "CLOUD_API_URL": "http://127.0.0.1:1",
+                                     "CLOUD_SYNC_INTERVAL_SECONDS": "60"}):
+            app = create_app()
+        result = app.test_cli_runner().invoke(args=["cloud", "sync"])
+        self.assertEqual(result.exit_code, 1)
+        self.assertIn("not linked to an Edge Gateway", result.output)
 
 
 if __name__ == "__main__":

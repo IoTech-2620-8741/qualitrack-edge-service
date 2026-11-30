@@ -1,0 +1,13 @@
+{
+	# The local CA of Caddy signs the certificate; the technicians trust its root once (README).
+	skip_install_trust
+	# Browsers send no SNI to an IP address: give them the certificate of the station.
+	default_sni {$EDGE_HOSTNAME}
+}
+
+https://{$EDGE_HOSTNAME} {
+	tls internal
+	redir / /dashboard/ 308
+	# Only browsers come here; the nodes keep calling the Edge over HTTP on port 5000.
+	reverse_proxy qualitrack-edge:8000
+}

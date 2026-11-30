@@ -28,6 +28,7 @@ class CloudSyncResponse(BaseModel):
         last_cycle_at: ISO 8601 UTC time of the last synchronization cycle.
         failed_tasks: Tasks that failed in the last cycle.
         behind: Whether the synchronization fell behind its interval.
+        linked: Whether the Edge is linked to an Edge Gateway.
     """
 
     enabled: bool
@@ -35,6 +36,7 @@ class CloudSyncResponse(BaseModel):
     last_cycle_at: str | None = Field(None, description="ISO 8601 UTC time of the last sync cycle.")
     failed_tasks: list[str] | None = None
     behind: bool | None = None
+    linked: bool | None = None
 
 
 class HealthResponse(BaseModel):
@@ -64,6 +66,7 @@ def _cloud_sync_resource(cloud_sync: CloudSyncHealth) -> dict:
         "last_cycle_at": _iso(cloud_sync.last_cycle_at),
         "failed_tasks": list(cloud_sync.failed_tasks),
         "behind": cloud_sync.behind,
+        "linked": cloud_sync.linked,
     }
 
 

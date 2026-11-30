@@ -18,6 +18,7 @@ COPY iam ./iam
 COPY tracking ./tracking
 COPY sync ./sync
 COPY shared ./shared
+COPY dashboard ./dashboard
 
 # The service runs without root; the SQLite database lives in the /data volume.
 RUN useradd --system --uid 10001 --home-dir /app edge \

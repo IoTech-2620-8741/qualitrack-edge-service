@@ -11,3 +11,11 @@ class DeviceEnrollmentNotAllowed(Exception):
 
 class DeviceAlreadyEnrolled(Exception):
     """The device already has local IAM credentials."""
+
+
+class GatewayAlreadyLinked(Exception):
+    """The Edge is already linked with an Edge Gateway."""
+
+
+class GatewayNotLinked(Exception):
+    """The Edge is not linked with an Edge Gateway."""

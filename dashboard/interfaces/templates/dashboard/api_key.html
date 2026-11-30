@@ -1,0 +1,8 @@
+{% extends "dashboard/base.html" %}
+{% block title %}API key of the node{% endblock %}
+{% block content %}
+<h1>Node registered</h1>
+<p class="notice">Write this API key to the firmware of {{ device_id }} now: it is shown only once.</p>
+<p><code>{{ api_key }}</code></p>
+<p><a href="{{ url_for('dashboard.index') }}">Back to the status</a></p>
+{% endblock %}
