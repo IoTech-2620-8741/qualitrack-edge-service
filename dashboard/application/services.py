@@ -61,20 +61,20 @@ class DashboardAccessService:
     def sign_in(self, device_id: str, api_key: str) -> OperatorSession:
         """Link the Edge with the credentials, or sign in if it is already linked."""
         self._throttle.check()
-        already_linked = self._gateway_link_service.current() is not None
-        if not already_linked:
+        if self._gateway_link_service.current() is None:
             try:
                 self._gateway_link_service.link(device_id, api_key)
             except GatewayAlreadyLinked:
-                already_linked = True  # another technician linked it meanwhile
+                pass  # another technician linked it meanwhile; checked below like any stored link
             except (CloudRequestError, ValueError):
                 self._throttle.record_failure()
                 raise
             # CloudSynchronizationDisabled is not the operator's mistake: no failure counted.
-        if already_linked and not self._gateway_link_service.accepts(device_id, api_key):
+        link = self._gateway_link_service.current()
+        if link is None or not link.accepts(device_id, api_key):
             self._throttle.record_failure()
             raise SignInRejected("The credentials do not match the Edge Gateway of this Edge.")
-        session = OperatorSession.start((device_id, api_key), self._clock())
+        session = OperatorSession.start((device_id, api_key), link.linked_at, self._clock())
         self._session_store.add(session)
         return session
 
@@ -86,8 +86,11 @@ class DashboardAccessService:
         if session is None:
             return None
         now = self._clock()
-        # A key the cloud rejects ends every session here: Sync drops the link and no session matches it any more.
-        if session.is_active(now) and self._gateway_link_service.accepts(*session.credentials):
+        link = self._gateway_link_service.current()
+        # A key the cloud rejects ends every session here: Sync drops the link, and a new link, even with the
+        # same credentials, has another linked_at. Equality, not order, so the two clocks never meet.
+        if (session.is_active(now) and link is not None and link.linked_at == session.linked_at
+                and link.accepts(*session.credentials)):
             session = session.touched(now)
             self._session_store.save(session)
             return session

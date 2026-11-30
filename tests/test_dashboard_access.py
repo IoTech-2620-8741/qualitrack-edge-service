@@ -6,8 +6,12 @@ from dashboard.application.services import DashboardAccessService, LoginThrottle
 from dashboard.domain.entities import OperatorSession
 from dashboard.infrastructure.session_store import InMemorySessionStore
 from shared.infrastructure.cloud_session import CloudRejectedError
+from sync.application.services import GatewayLinkApplicationService
+from sync.domain.entities import GatewayLink
+from tests.test_sync_link import FakeCredentialGateway, FakeLinkRepository, FakeMonitoredDevices
 
 CREDENTIALS = ("EDGE-001", "gateway-secret")
+LINKED_AT = datetime(2026, 1, 1, 7, 0, tzinfo=UTC)
 
 
 class FakeGatewayLinkService:
@@ -18,10 +22,7 @@ class FakeGatewayLinkService:
         self.link_error = None
 
     def current(self):
-        return object() if self.stored else None
-
-    def accepts(self, device_id, api_key):
-        return self.stored == (device_id, api_key)
+        return GatewayLink(*self.stored, LINKED_AT) if self.stored else None
 
     def link(self, device_id, api_key):
         if self.link_error:
@@ -37,10 +38,10 @@ class FakeGatewayLinkService:
 class DashboardAccessTestCase(unittest.TestCase):
     def setUp(self):
         self.now = [datetime(2026, 1, 1, 8, 0, tzinfo=UTC)]
-        clock = lambda: self.now[0]  # noqa: E731
+        self.clock = lambda: self.now[0]  # noqa: E731
         self.fake = FakeGatewayLinkService()
         self.service = DashboardAccessService(
-            self.fake, InMemorySessionStore(), LoginThrottle(clock=clock), clock=clock)
+            self.fake, InMemorySessionStore(), LoginThrottle(clock=self.clock), clock=self.clock)
 
     def advance(self, **delta):
         self.now[0] += timedelta(**delta)
@@ -110,6 +111,19 @@ class DashboardAccessTestCase(unittest.TestCase):
         self.assertEqual(self.fake.unlinked, 1)
         self.assertEqual([self.service.session(t) for t in tokens], [None, None])
 
+    def test_a_dropped_link_never_brings_its_sessions_back(self):
+        links = GatewayLinkApplicationService(
+            FakeCredentialGateway({CREDENTIALS}), FakeLinkRepository(), FakeMonitoredDevices(), self.clock)
+        service = DashboardAccessService(
+            links, InMemorySessionStore(), LoginThrottle(clock=self.clock), clock=self.clock)
+        old = service.sign_in(*CREDENTIALS).token
+        self.advance(minutes=1)
+        with self.assertLogs("sync.application.services", "WARNING"):
+            links.drop_rejected_link(*CREDENTIALS)
+        links.link(*CREDENTIALS)  # linked again with the same credentials
+        self.assertIsNone(service.session(old))
+        self.assertIsNotNone(service.session(service.sign_in(*CREDENTIALS).token))
+
     def test_link_failures_count_for_the_throttle(self):
         self.fake.link_error = CloudRejectedError("rejected", 401)
         for _ in range(5):
@@ -122,7 +136,7 @@ class DashboardAccessTestCase(unittest.TestCase):
 class InMemorySessionStoreTestCase(unittest.TestCase):
     def test_saving_a_removed_session_does_not_bring_it_back(self):
         store = InMemorySessionStore()
-        session = OperatorSession.start(CREDENTIALS, datetime(2026, 1, 1, tzinfo=UTC))
+        session = OperatorSession.start(CREDENTIALS, LINKED_AT, datetime(2026, 1, 1, tzinfo=UTC))
         store.add(session)
         store.remove(session.token)
         store.save(session)

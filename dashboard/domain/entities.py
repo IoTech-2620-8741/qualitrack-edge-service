@@ -15,16 +15,18 @@ class OperatorSession:
     token: str = field(repr=False)
     csrf_token: str = field(repr=False)
     credentials: tuple[str, str] = field(repr=False)
+    linked_at: datetime
     created_at: datetime
     last_seen_at: datetime
 
     @classmethod
-    def start(cls, credentials: tuple[str, str], now: datetime) -> "OperatorSession":
-        """Open a session with fresh session and CSRF tokens."""
+    def start(cls, credentials: tuple[str, str], linked_at: datetime, now: datetime) -> "OperatorSession":
+        """Open a session, under the link made at ``linked_at``, with fresh session and CSRF tokens."""
         return cls(
             token=secrets.token_urlsafe(32),
             csrf_token=secrets.token_urlsafe(32),
             credentials=credentials,
+            linked_at=linked_at,
             created_at=now,
             last_seen_at=now,
         )
