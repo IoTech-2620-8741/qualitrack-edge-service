@@ -34,12 +34,15 @@ from shared.infrastructure.health import EdgeHealthCheck
 from shared.interfaces.services import init_routes as init_health_routes
 from sync.application.services import (
     DeviceRegistryApplicationService,
+    GatewayLinkApplicationService,
     ProfileSynchronizationApplicationService,
     TelemetrySynchronizationApplicationService,
 )
+from sync.infrastructure.cloud_credential_gateway import CloudCredentialGateway
 from sync.infrastructure.cloud_profile_gateway import CloudProfileGateway
 from sync.infrastructure.cloud_registry_gateway import CloudDeviceRegistryGateway
 from sync.infrastructure.cloud_telemetry_gateway import CloudTelemetryGateway
+from sync.infrastructure.repositories import GatewayLinkRepository as GatewayLinkRepositoryImpl
 from sync.infrastructure.repositories import MonitoredDeviceRepository as MonitoredDeviceRepositoryImpl
 from sync.integration.iam_anti_corruption_layer import IamAntiCorruptionLayer as SyncIamAntiCorruptionLayer
 from sync.interfaces.cli import cloud_cli
@@ -155,15 +158,23 @@ def create_app() -> OpenAPI:
         iam_anti_corruption_layer=iam_anti_corruption_layer
     )
 
-    registry_gateway = profile_gateway = telemetry_gateway = None
+    registry_gateway = profile_gateway = telemetry_gateway = credential_gateway = None
     if app.config["CLOUD_SYNC_ENABLED"]:
         cloud_session = CloudSession(app.config["CLOUD_API_URL"])
         registry_gateway = CloudDeviceRegistryGateway(cloud_session)
         profile_gateway = CloudProfileGateway(cloud_session)
         telemetry_gateway = CloudTelemetryGateway(cloud_session)
+        credential_gateway = CloudCredentialGateway(cloud_session)
     # Sync is a conformist of Tracking (ADR-0015): it receives the repositories
     # of Tracking from here instead of building the implementations of another context.
     monitored_device_repository = MonitoredDeviceRepositoryImpl()
+    gateway_link_service = GatewayLinkApplicationService(
+        credential_gateway, GatewayLinkRepositoryImpl(), monitored_device_repository
+    )
+    app.extensions["gateway_link_service"] = gateway_link_service
+    if registry_gateway is not None:
+        cloud_session.on_rejected_credentials(gateway_link_service.drop_rejected_link)
+    gateway_link_service.restore()
     device_registry_service = DeviceRegistryApplicationService(
         registry_gateway, SyncIamAntiCorruptionLayer(iam_authentication_service), monitored_device_repository
     )

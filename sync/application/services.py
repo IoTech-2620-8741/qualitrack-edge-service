@@ -6,6 +6,7 @@ readings and actions Tracking keeps pending, and deletes the ones the cloud
 answered long ago.
 """
 import logging
+import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -15,11 +16,18 @@ from datetime import UTC, datetime, timedelta
 from sync.application.errors import (
     CloudSynchronizationDisabled,
     DeviceEnrollmentNotAllowed,
+    GatewayAlreadyLinked,
+    GatewayNotLinked,
 )
-from sync.application.gateways import DeviceRegistryGateway, ProfileGateway, TelemetryGateway
-from sync.domain.entities import MonitoredDevice
+from sync.application.gateways import (
+    CredentialGateway,
+    DeviceRegistryGateway,
+    ProfileGateway,
+    TelemetryGateway,
+)
+from sync.domain.entities import GatewayLink, MonitoredDevice
 from sync.domain.enums import DeviceStatus
-from sync.domain.repositories import MonitoredDeviceRepository
+from sync.domain.repositories import GatewayLinkRepository, MonitoredDeviceRepository
 from sync.integration.iam_anti_corruption_layer import IamAntiCorruptionLayer
 from tracking.domain.entities import EnvironmentalProfile
 from tracking.domain.enums import DeviceType, SyncStatus
@@ -350,3 +358,109 @@ class ProfileSynchronizationApplicationService:
                 profiles.append(profile)
         self.environmental_profile_repository.replace_all(profiles)
         return profiles
+
+
+class GatewayLinkApplicationService:
+    """Link the Edge with its Edge Gateway, and unlink it.
+
+    The link holds the credentials the cloud session sends. The cloud checks
+    them before they are kept, and a 401 on the kept ones drops the link.
+    """
+
+    def __init__(
+        self,
+        credential_gateway: CredentialGateway | None,
+        gateway_link_repository: GatewayLinkRepository,
+        monitored_device_repository: MonitoredDeviceRepository,
+        clock: Callable[[], datetime] | None = None,
+    ):
+        self._credential_gateway = credential_gateway
+        self._gateway_link_repository = gateway_link_repository
+        self._monitored_device_repository = monitored_device_repository
+        self._clock = clock or (lambda: datetime.now(UTC))
+        # The scheduler thread drops links while request threads link and unlink.
+        self._lock = threading.Lock()
+        # shortcut: the rejection notice lives in memory and a restart forgets it; the link itself is already gone.
+        self.rejected_at: datetime | None = None
+
+    @property
+    def enabled(self) -> bool:
+        """Whether the cloud synchronization is enabled."""
+        return self._credential_gateway is not None
+
+    def current(self) -> GatewayLink | None:
+        """Return the link of the Edge, or ``None`` while it is not linked."""
+        return self._gateway_link_repository.find()
+
+    def restore(self) -> None:
+        """Make the cloud session send the stored credentials, if there are any."""
+        if self._credential_gateway is None:
+            return
+        link = self._gateway_link_repository.find()
+        if link is not None:
+            self._credential_gateway.activate(link.device_id, link.api_key)
+
+    def link(self, device_id: str, api_key: str) -> GatewayLink:
+        """Link the Edge once the cloud accepts the credentials.
+
+        Raises:
+            CloudSynchronizationDisabled: If the synchronization is disabled.
+            GatewayAlreadyLinked: If the Edge is linked already.
+            ValueError: If the credentials are not valid values.
+            CloudRejectedError: If the cloud refuses the credentials.
+            CloudUnavailableError: If the cloud cannot be reached.
+        """
+        if self._credential_gateway is None:
+            raise CloudSynchronizationDisabled("The cloud synchronization is disabled")
+        if self._gateway_link_repository.find() is not None:
+            raise GatewayAlreadyLinked("The Edge is already linked")
+        link = GatewayLink(device_id, api_key, self._clock())
+        devices = self._credential_gateway.verify(device_id, api_key)
+        with self._lock:
+            if self._gateway_link_repository.find() is not None:
+                raise GatewayAlreadyLinked("The Edge is already linked")
+            self._gateway_link_repository.save(link)
+            self._credential_gateway.activate(device_id, api_key)
+            self._monitored_device_repository.replace_all(devices)
+            self.rejected_at = None
+        return link
+
+    def accepts(self, device_id: str, api_key: str) -> bool:
+        """Whether the stored link has these credentials. It never calls the cloud."""
+        link = self._gateway_link_repository.find()
+        return link is not None and link.accepts(device_id, api_key)
+
+    def unlink(self) -> None:
+        """Forget the link and the credentials of the cloud session.
+
+        Raises:
+            GatewayNotLinked: If the Edge is not linked.
+        """
+        with self._lock:
+            if self._gateway_link_repository.find() is None:
+                raise GatewayNotLinked("The Edge is not linked")
+            self._gateway_link_repository.delete()
+            if self._credential_gateway is not None:
+                self._credential_gateway.deactivate()
+
+    def drop_rejected_link(self, device_id: str, api_key: str) -> bool:
+        """Unlink the Edge because the cloud rejected these credentials.
+
+        Returns:
+            ``True`` when the stored link had them and is gone. ``False`` when
+            there is no link or it has other credentials (a late 401 for an old key).
+        """
+        with self._lock:
+            link = self._gateway_link_repository.find()
+            if link is None or not link.accepts(device_id, api_key):
+                return False
+            self._gateway_link_repository.delete()
+            if self._credential_gateway is not None:
+                self._credential_gateway.deactivate()
+            self.rejected_at = self._clock()
+        LOGGER.warning(
+            "The cloud rejected the credentials of Edge Gateway %s; "
+            "the Edge was unlinked until someone links it again in the dashboard",
+            device_id,
+        )
+        return True

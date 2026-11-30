@@ -42,3 +42,24 @@ class TelemetryGateway(Protocol):
     def send_actuation_event(self, device: MonitoredDevice, event: ActuationEvent) -> SyncStatus:
         """Send one action to the cloud route of its container monitor."""
         ...
+
+
+class CredentialGateway(Protocol):
+    """Checks and applies the credentials of the Edge Gateway in the cloud session."""
+
+    def verify(self, device_id: str, api_key: str) -> list[MonitoredDevice]:
+        """Ask the cloud for the nodes of the Gateway with these credentials.
+
+        Raises:
+            CloudRejectedError: If the cloud refuses the credentials.
+            CloudUnavailableError: If the cloud cannot be reached.
+        """
+        ...
+
+    def activate(self, device_id: str, api_key: str) -> None:
+        """Make the cloud session send these credentials."""
+        ...
+
+    def deactivate(self) -> None:
+        """Make the cloud session forget its credentials."""
+        ...
