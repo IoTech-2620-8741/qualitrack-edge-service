@@ -2,6 +2,9 @@
 {% block title %}Status{% endblock %}
 {% block content %}
 <h1>Status of the Edge</h1>
+{% if error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
 <dl>
   <dt>DEVICE ID</dt>
   <dd>{{ link.device_id }}</dd>
@@ -12,6 +15,48 @@
   <dt>Last synchronization</dt>
   <dd>{% if health.cloud_sync.last_cycle_at %}{{ health.cloud_sync.last_cycle_at.strftime("%Y-%m-%d %H:%M") }} UTC{% else %}Not yet{% endif %}</dd>
 </dl>
+<h2>Nodes</h2>
+{% if nodes %}
+<table>
+  <thead>
+    <tr><th scope="col">DEVICE ID</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">In this Edge</th></tr>
+  </thead>
+  <tbody>
+    {% for node in nodes %}
+    {% set device = registered.get(node.device_id) %}
+    <tr>
+      <th scope="row">{{ node.device_id }}</th>
+      <td>{{ node.device_type.value }}</td>
+      <td>{{ node.status.value }}</td>
+      <td>
+        {% if device and device.revoked_at %}Revoked
+        {% elif device %}Registered
+        {% elif node.is_in_environment and node.status.value == "OPERATIONAL" %}
+        <form method="post" action="{{ url_for('dashboard.register_node') }}">
+          <input type="hidden" name="device_id" value="{{ node.device_id }}">
+          <input type="hidden" name="device_type" value="{{ node.device_type.value }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit">Register</button>
+        </form>
+        {% else %}Not registered{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>The cloud assigns no nodes to this Edge yet.</p>
+{% endif %}
+{% if not_in_cloud %}
+<p class="notice">Registered in this Edge but not in the cloud: {{ not_in_cloud | join(", ") }}</p>
+{% endif %}
+<h2>Unlink this Edge</h2>
+<form method="post" action="{{ url_for('dashboard.unlink') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label for="confirm_device_id">Type the DEVICE ID to confirm</label>
+  <input id="confirm_device_id" name="confirm_device_id" autocomplete="off" required>
+  <button type="submit">Unlink</button>
+</form>
 <form method="post" action="{{ url_for('dashboard.sign_out') }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <button type="submit">Sign out</button>

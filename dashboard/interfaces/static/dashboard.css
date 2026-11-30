@@ -68,3 +68,23 @@ dd {
   margin: 0;
   overflow-wrap: anywhere;
 }
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 0.4rem;
+  border-bottom: 1px solid currentColor;
+  text-align: left;
+}
+
+td form button {
+  margin-top: 0;
+}
+
+code {
+  overflow-wrap: anywhere;
+}

@@ -15,6 +15,8 @@ from flask import Blueprint, Response, current_app, g, redirect, render_template
 from dashboard.application.errors import SignInRejected, TooManyAttempts
 from dashboard.domain.entities import OperatorSession
 from shared.infrastructure.cloud_session import CloudRejectedError, CloudUnavailableError
+from sync.application.errors import DeviceAlreadyEnrolled, DeviceEnrollmentNotAllowed, GatewayNotLinked
+from tracking.domain.enums import DeviceType
 
 SESSION_COOKIE = "qualitrack_edge_session"
 
@@ -107,15 +109,27 @@ def index():
     operator = _require_operator()
     if not isinstance(operator, OperatorSession):
         return operator
-    link = link_service.current()
+    return _status_page(operator)
+
+
+def _status_page(operator: OperatorSession, error: str | None = None, status: int = 200):
+    link = _gateway_link_service().current()
     if link is None:  # the cloud dropped the link after the session was checked
         return redirect(url_for("dashboard.sign_in"), 303)
-    return render_template(
+    registered = {device.device_id: device for device in current_app.extensions["iam_authentication_service"].list_devices()}
+    nodes = current_app.extensions["device_registry_service"].monitored_devices()
+    in_cloud = {node.device_id for node in nodes}
+    page = render_template(
         "dashboard/index.html",
         link=link,
         health=current_app.extensions["edge_health_check"].report(),
         csrf_token=operator.csrf_token,
+        nodes=nodes,
+        registered=registered,
+        not_in_cloud=sorted(registered.keys() - in_cloud),
+        error=error,
     )
+    return page, status
 
 
 @dashboard_web.get("/sign-in")
@@ -161,6 +175,45 @@ def sign_out():
     if not isinstance(operator, OperatorSession):
         return operator
     _access().sign_out(operator.token)
+    response = redirect(url_for("dashboard.sign_in"), 303)
+    response.delete_cookie(SESSION_COOKIE, path="/dashboard")
+    return response
+
+
+@dashboard_web.post("/nodes")
+def register_node():
+    """Register a node the cloud assigns to this Edge and show its API key once."""
+    operator = _require_operator()
+    if not isinstance(operator, OperatorSession):
+        return operator
+    device_id = request.form.get("device_id", "").strip()
+    try:
+        device_type = DeviceType(request.form.get("device_type", ""))
+    except ValueError:
+        return _plain("Unknown device type.", 400)
+    try:
+        api_key = current_app.extensions["device_registry_service"].enroll_device(device_id, device_type)
+    except DeviceEnrollmentNotAllowed:
+        return _status_page(operator, "The cloud does not assign this node to this Edge Gateway, or it is not operational.", 403)
+    except DeviceAlreadyEnrolled:
+        return _status_page(operator, "This node is already registered in this Edge.", 409)
+    return render_template("dashboard/api_key.html", device_id=device_id, api_key=api_key)
+
+
+@dashboard_web.post("/unlink")
+def unlink():
+    """Unlink the Edge from its Gateway after the operator types its DEVICE ID."""
+    operator = _require_operator()
+    if not isinstance(operator, OperatorSession):
+        return operator
+    link = _gateway_link_service().current()
+    if link is not None:
+        if request.form.get("confirm_device_id", "").strip() != link.device_id:
+            return _status_page(operator, "Type the DEVICE ID of the Edge Gateway to unlink it.", 400)
+        try:
+            _access().unlink()
+        except GatewayNotLinked:  # a double submit, or the cloud dropped the link a moment earlier
+            pass
     response = redirect(url_for("dashboard.sign_in"), 303)
     response.delete_cookie(SESSION_COOKIE, path="/dashboard")
     return response

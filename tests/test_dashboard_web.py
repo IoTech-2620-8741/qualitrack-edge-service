@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 from app import create_app
+from iam.infrastructure.models import Device as DeviceModel
 from sync.infrastructure.models import GatewayLink as GatewayLinkModel
 
 BASE_URL = "https://localhost:8000"
@@ -62,12 +63,14 @@ class DashboardWebTestCase(unittest.TestCase):
 
     def setUp(self):
         GatewayLinkModel.delete().execute()
+        DeviceModel.delete().where(DeviceModel.device_id == "ENV-002").execute()
         FakeGatewayCloud.valid_keys = {"gateway-secret"}
         self.app = build_app(self.cloud_url)
         self.client = self.app.test_client()
 
     def tearDown(self):
         GatewayLinkModel.delete().execute()
+        DeviceModel.delete().where(DeviceModel.device_id == "ENV-002").execute()
 
     def get(self, path, client=None):
         return (client or self.client).get(path, base_url=BASE_URL)
@@ -216,6 +219,79 @@ class DashboardWebTestCase(unittest.TestCase):
         response = self.link("wrong-secret")
         self.assertEqual(response.status_code, 429)
         self.assertIn(b"Too many failed attempts. Wait a minute and try again.", response.data)
+
+    def register(self, device_id="ENV-002", device_type="ENVIRONMENTAL_DEVICE"):
+        return self.post("/dashboard/nodes", {"device_id": device_id, "device_type": device_type,
+                                              "csrf_token": self.csrf_token()})
+
+    def test_lists_the_nodes_the_cloud_assigns(self):
+        self.link()
+        page = self.get("/dashboard/")
+        self.assertIn(b"ENV-002", page.data)
+        self.assertIn(b'action="/dashboard/nodes"', page.data)
+        self.assertIn(b"Registered in this Edge but not in the cloud:", page.data)
+        self.assertIn(b"ENV-001", page.data)
+
+    def test_registers_a_node_and_shows_its_key_once(self):
+        self.link()
+        response = self.register()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertIn(b"Write this API key to the firmware of ENV-002 now: it is shown only once.", response.data)
+        api_key = re.search(rb"<code>([^<]+)</code>", response.data).group(1)
+        self.assertEqual(len(api_key), 43)
+
+        sign_in = self.app.test_client().post(
+            "/api/v1/auth/sign-in", base_url="http://localhost:5000", json={"device_id": "ENV-002"},
+            headers={"X-API-Key": api_key.decode()})
+        self.assertEqual(sign_in.status_code, 200)
+        page = self.get("/dashboard/")
+        self.assertNotIn(b'name="device_id" value="ENV-002"', page.data)
+        self.assertNotIn(api_key, page.data)
+
+    def test_refuses_a_node_the_cloud_does_not_assign(self):
+        self.link()
+        response = self.register("ENV-999")
+        self.assertEqual(response.status_code, 403)
+        self.assertIn(b"The cloud does not assign this node to this Edge Gateway, or it is not operational.",
+                      response.data)
+        self.assertNotIn("ENV-999", [d.device_id for d in
+                                     self.app.extensions["iam_authentication_service"].list_devices()])
+        self.assertEqual(self.register(device_type="OTHER").status_code, 400)
+
+    def test_refuses_a_second_registration(self):
+        self.link()
+        self.assertEqual(self.register().status_code, 200)
+        response = self.register()
+        self.assertEqual(response.status_code, 409)
+        self.assertIn(b"This node is already registered in this Edge.", response.data)
+
+    def test_unlinks_after_confirmation(self):
+        self.link()
+        token = self.csrf_token()
+        response = self.post("/dashboard/unlink", {"confirm_device_id": "EDGE-999", "csrf_token": token})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(b"Type the DEVICE ID of the Edge Gateway to unlink it.", response.data)
+        self.assertTrue(self.linked())
+
+        response = self.post("/dashboard/unlink", {"confirm_device_id": " EDGE-001 ", "csrf_token": token})
+        self.assertEqual(response.status_code, 303)
+        self.assertTrue(response.headers["Location"].endswith("/dashboard/sign-in"))
+        self.assertIn("Expires=Thu, 01 Jan 1970", response.headers["Set-Cookie"])
+        self.assertEqual(GatewayLinkModel.select().count(), 0)
+        page = self.get("/dashboard/sign-in")
+        self.assertIn(b"Link this Edge", page.data)
+        self.assertNotIn(b"The cloud rejected the API KEY", page.data)
+        self.assertFalse(self.linked())
+        sign_in = self.app.test_client().post(
+            "/api/v1/auth/sign-in", base_url="http://localhost:5000", json={"device_id": "ENV-001"},
+            headers={"X-API-Key": "test-only-key"})
+        self.assertEqual(sign_in.status_code, 200)
+
+    def test_registration_requires_a_signed_in_operator(self):
+        response = self.post("/dashboard/nodes", {"device_id": "ENV-002", "device_type": "ENVIRONMENTAL_DEVICE"})
+        self.assertEqual(response.status_code, 303)
+        self.assertTrue(response.headers["Location"].endswith("/dashboard/sign-in"))
 
 
 if __name__ == "__main__":
