@@ -1,0 +1,18 @@
+{% extends "dashboard/base.html" %}
+{% block title %}{{ "Sign in" if linked else "Link this Edge" }}{% endblock %}
+{% block content %}
+<h1>{{ "Sign in" if linked else "Link this Edge" }}</h1>
+{% if not linked and rejected_at %}
+<p class="notice">The cloud rejected the API KEY of this Edge on {{ rejected_at.strftime("%Y-%m-%d %H:%M") }} UTC, so the Edge was unlinked and every session was closed. Link it again with the new API KEY.</p>
+{% endif %}
+{% if error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<form method="post" action="{{ url_for('dashboard.submit_sign_in') }}">
+  <label for="device_id">DEVICE ID</label>
+  <input id="device_id" name="device_id" required>
+  <label for="api_key">API KEY</label>
+  <input id="api_key" name="api_key" type="password" autocomplete="off" required>
+  <button type="submit">{{ "Sign in" if linked else "Link" }}</button>
+</form>
+{% endblock %}

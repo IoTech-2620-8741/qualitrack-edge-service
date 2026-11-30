@@ -1,0 +1,7 @@
+{% extends "dashboard/base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<h1>The cloud synchronization is disabled</h1>
+<p>This Edge runs with <code>CLOUD_SYNC_ENABLED=false</code>, so there is no Edge Gateway to link.
+  Set <code>CLOUD_SYNC_ENABLED=true</code> and the other <code>CLOUD_*</code> settings, then restart the service.</p>
+{% endblock %}

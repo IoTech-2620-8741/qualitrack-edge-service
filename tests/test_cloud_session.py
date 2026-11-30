@@ -3,7 +3,9 @@ import unittest
 import requests
 
 from shared.infrastructure.cloud_session import (
+    CloudNotLinkedError,
     CloudRejectedError,
+    CloudRequestError,
     CloudSession,
     CloudUnavailableError,
 )
@@ -155,6 +157,57 @@ class CloudSessionTestCase(unittest.TestCase):
                 "EDGE-001",
                 " ",
             )
+
+        with self.assertRaisesRegex(ValueError, "API key"):
+            CloudSession("https://cloud.example", "EDGE-001", None)
+
+        with self.assertRaisesRegex(ValueError, "device ID"):
+            CloudSession("https://cloud.example").set_credentials(
+                " ", "gateway-secret"
+            )
+
+    def test_an_unlinked_session_sends_nothing(self):
+        http = FakeHttpClient()
+        session = CloudSession("https://cloud.example", http_client=http)
+        self.assertFalse(session.is_linked)
+        with self.assertRaises(CloudNotLinkedError):
+            session.request("GET", "/api/v1/edge-gateways/EDGE-001/iot-devices")
+        with self.assertRaises(CloudNotLinkedError):
+            session.device_id
+        self.assertEqual(http.calls, [])
+        self.assertTrue(issubclass(CloudNotLinkedError, CloudRequestError))
+
+    def test_sets_and_clears_the_credentials(self):
+        http = FakeHttpClient(FakeResponse(200, []))
+        session = CloudSession("https://cloud.example", http_client=http)
+        session.set_credentials(" EDGE-001 ", " gateway-secret ")
+        self.assertTrue(session.is_linked)
+        self.assertEqual(session.device_id, "EDGE-001")
+        session.request("GET", "/x")
+        self.assertEqual(http.calls[0][2]["headers"]["X-API-Key"], "gateway-secret")
+        session.clear_credentials()
+        self.assertFalse(session.is_linked)
+
+    def test_with_credentials_leaves_the_session_unchanged(self):
+        http = FakeHttpClient(FakeResponse(200, []))
+        session = CloudSession("https://cloud.example/", http_client=http)
+        candidate = session.with_credentials("EDGE-002", "other-secret")
+        candidate.request("GET", "/x")
+        self.assertEqual(http.calls[0][1], "https://cloud.example/x")
+        self.assertEqual(http.calls[0][2]["headers"]["X-API-Key"], "other-secret")
+        self.assertFalse(session.is_linked)
+
+    def test_reports_only_the_credentials_the_cloud_rejects(self):
+        rejected = []
+        http = FakeHttpClient(FakeResponse(401), FakeResponse(403), FakeResponse(401))
+        session = CloudSession("https://cloud.example", "EDGE-001", "gateway-secret", http_client=http)
+        session.on_rejected_credentials(lambda device_id, api_key: rejected.append((device_id, api_key)))
+        for _ in range(2):
+            with self.assertRaises(CloudRejectedError):
+                session.request("GET", "/x")
+        with self.assertRaises(CloudRejectedError):
+            session.with_credentials("EDGE-002", "candidate").request("GET", "/x")
+        self.assertEqual(rejected, [("EDGE-001", "gateway-secret")])
 
 
 if __name__ == "__main__":

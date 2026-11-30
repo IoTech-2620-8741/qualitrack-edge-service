@@ -1,10 +1,10 @@
 """Flask application entry point for the QualiTrack Edge Service.
 
 This module wires together the ``flask_openapi3`` application, registers the IAM, Tracking and
-Sync bounded-context blueprints, the health blueprint and the command groups, configures the SQLite
-database, and composes the anti-corruption layers of Tracking and Sync with IAM and the
-cloud synchronization of the Sync context. The OpenAPI document and its viewers are served
-under ``/openapi/``.
+Sync bounded-context blueprints, the health blueprint, the dashboard and the command groups,
+configures the SQLite database, and composes the anti-corruption layers of Tracking and Sync
+with IAM and the cloud synchronization of the Sync context. The OpenAPI document and its viewers
+are served under ``/openapi/``.
 
 Typical usage::
 
@@ -24,6 +24,11 @@ from flask import jsonify, request
 from flask_openapi3 import Info, OpenAPI
 
 from config import load_config
+from dashboard.application.services import DashboardAccessService, EdgeAdministrationService, LoginThrottle
+from dashboard.infrastructure.session_store import InMemorySessionStore
+from dashboard.integration.iam_anti_corruption_layer import IamAntiCorruptionLayer as DashboardIamAntiCorruptionLayer
+from dashboard.integration.sync_anti_corruption_layer import SyncAntiCorruptionLayer as DashboardSyncAntiCorruptionLayer
+from dashboard.interfaces.web import init_routes as init_dashboard_routes
 from iam.application.services import AuthApplicationService
 from iam.interfaces.cli import devices_cli
 from iam.interfaces.services import init_routes as init_iam_routes
@@ -34,12 +39,15 @@ from shared.infrastructure.health import EdgeHealthCheck
 from shared.interfaces.services import init_routes as init_health_routes
 from sync.application.services import (
     DeviceRegistryApplicationService,
+    GatewayLinkApplicationService,
     ProfileSynchronizationApplicationService,
     TelemetrySynchronizationApplicationService,
 )
+from sync.infrastructure.cloud_credential_gateway import CloudCredentialGateway
 from sync.infrastructure.cloud_profile_gateway import CloudProfileGateway
 from sync.infrastructure.cloud_registry_gateway import CloudDeviceRegistryGateway
 from sync.infrastructure.cloud_telemetry_gateway import CloudTelemetryGateway
+from sync.infrastructure.repositories import GatewayLinkRepository as GatewayLinkRepositoryImpl
 from sync.infrastructure.repositories import MonitoredDeviceRepository as MonitoredDeviceRepositoryImpl
 from sync.integration.iam_anti_corruption_layer import IamAntiCorruptionLayer as SyncIamAntiCorruptionLayer
 from sync.interfaces.cli import cloud_cli
@@ -122,7 +130,7 @@ def create_app() -> OpenAPI:
     Returns:
         The configured ``OpenAPI`` application.
     """
-    info = Info(title="QualiTrack Edge Service API", version="1.1.1")
+    info = Info(title="QualiTrack Edge Service API", version="2.0.0")
     security_schemes = {
         "ApiKeyAuth": {"type": "apiKey", "in": "header", "name": "X-API-Key"},
         "BearerAuth": {"type": "http", "scheme": "bearer"},
@@ -155,19 +163,23 @@ def create_app() -> OpenAPI:
         iam_anti_corruption_layer=iam_anti_corruption_layer
     )
 
-    registry_gateway = profile_gateway = telemetry_gateway = None
+    registry_gateway = profile_gateway = telemetry_gateway = credential_gateway = None
     if app.config["CLOUD_SYNC_ENABLED"]:
-        cloud_session = CloudSession(
-            app.config["CLOUD_API_URL"],
-            app.config["CLOUD_DEVICE_ID"],
-            app.config["CLOUD_API_KEY"],
-        )
+        cloud_session = CloudSession(app.config["CLOUD_API_URL"])
         registry_gateway = CloudDeviceRegistryGateway(cloud_session)
         profile_gateway = CloudProfileGateway(cloud_session)
         telemetry_gateway = CloudTelemetryGateway(cloud_session)
+        credential_gateway = CloudCredentialGateway(cloud_session)
     # Sync is a conformist of Tracking (ADR-0015): it receives the repositories
     # of Tracking from here instead of building the implementations of another context.
     monitored_device_repository = MonitoredDeviceRepositoryImpl()
+    gateway_link_service = GatewayLinkApplicationService(
+        credential_gateway, GatewayLinkRepositoryImpl(), monitored_device_repository
+    )
+    app.extensions["gateway_link_service"] = gateway_link_service
+    if registry_gateway is not None:
+        cloud_session.on_rejected_credentials(gateway_link_service.drop_rejected_link)
+    gateway_link_service.restore()
     device_registry_service = DeviceRegistryApplicationService(
         registry_gateway, SyncIamAntiCorruptionLayer(iam_authentication_service), monitored_device_repository
     )
@@ -197,9 +209,22 @@ def create_app() -> OpenAPI:
                 ("pending telemetry", telemetry_synchronization_service.synchronize_pending),
                 ("telemetry purge", telemetry_synchronization_service.purge),
             ],
+            ready=lambda: cloud_session.is_linked,
         )
     app.extensions["edge_health_check"] = EdgeHealthCheck(
-        database_available, app.extensions.get("cloud_sync_scheduler")
+        database_available,
+        app.extensions.get("cloud_sync_scheduler"),
+        linked=(lambda: cloud_session.is_linked) if registry_gateway is not None else None,
+    )
+    # The dashboard reaches Sync and IAM only through its anti-corruption layers (ADR-0019).
+    dashboard_edge_link = DashboardSyncAntiCorruptionLayer(gateway_link_service, device_registry_service)
+    app.extensions["dashboard_access_service"] = DashboardAccessService(
+        dashboard_edge_link, InMemorySessionStore(), LoginThrottle()
+    )
+    app.extensions["dashboard_administration_service"] = EdgeAdministrationService(
+        dashboard_edge_link,
+        DashboardIamAntiCorruptionLayer(iam_authentication_service),
+        app.extensions["edge_health_check"],
     )
 
     if app.config["SEED_TEST_DEVICE"]:
@@ -212,6 +237,7 @@ def create_app() -> OpenAPI:
     init_tracking_routes(app)
     init_sync_routes(app)
     init_health_routes(app)
+    init_dashboard_routes(app)
 
     app.cli.add_command(devices_cli)
     app.cli.add_command(cloud_cli)

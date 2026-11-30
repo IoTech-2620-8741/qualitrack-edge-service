@@ -35,6 +35,7 @@ class CloudSyncHealth:
         last_cycle_at: UTC time the last cycle ended, or ``None`` before the first one.
         failed_tasks: Tasks that failed in the last cycle.
         behind: Whether no cycle ended in the last ``BEHIND_AFTER_INTERVALS`` intervals.
+        linked: Whether the Edge holds Edge Gateway credentials.
     """
 
     enabled: bool
@@ -42,11 +43,12 @@ class CloudSyncHealth:
     last_cycle_at: datetime | None = None
     failed_tasks: tuple[str, ...] = field(default_factory=tuple)
     behind: bool = False
+    linked: bool = True
 
     @property
     def degraded(self) -> bool:
         """Whether the synchronization is enabled but not working as expected."""
-        return self.enabled and (not self.running or bool(self.failed_tasks) or self.behind)
+        return self.enabled and (not self.linked or not self.running or bool(self.failed_tasks) or self.behind)
 
 
 @dataclass(frozen=True)
@@ -66,10 +68,12 @@ class EdgeHealthCheck:
         database_check: Callable[[], bool],
         scheduler: CloudSyncScheduler | None,
         clock: Callable[[], datetime] | None = None,
+        linked: Callable[[], bool] | None = None,
     ):
         """Initialize the check; without a scheduler the synchronization is disabled."""
         self._database_check = database_check
         self._scheduler = scheduler
+        self._linked = linked
         self._clock = clock or (lambda: datetime.now(UTC))
 
     def report(self) -> HealthReport:
@@ -100,4 +104,5 @@ class EdgeHealthCheck:
             last_cycle_at=None if last_cycle is None else last_cycle.finished_at,
             failed_tasks=() if last_cycle is None else last_cycle.failed_tasks,
             behind=behind,
+            linked=self._linked is None or self._linked(),
         )

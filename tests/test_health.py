@@ -1,3 +1,4 @@
+import os
 import unittest
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
@@ -84,6 +85,15 @@ class EdgeHealthCheckTestCase(unittest.TestCase):
         self.assertEqual(report.status, HealthStatus.DEGRADED)
         self.assertTrue(report.database_available)
         self.assertEqual(report.cloud_sync.failed_tasks, ("pending telemetry",))
+
+    def test_is_degraded_while_the_edge_is_not_linked(self):
+        """An Edge without Gateway credentials is degraded."""
+        scheduler = FakeScheduler(last_cycle=CloudSyncCycle(NOW - timedelta(seconds=30), ()))
+
+        report = EdgeHealthCheck(lambda: True, scheduler, clock=lambda: NOW, linked=lambda: False).report()
+
+        self.assertIs(report.status, HealthStatus.DEGRADED)
+        self.assertFalse(report.cloud_sync.linked)
 
     def test_is_degraded_when_the_synchronization_thread_is_not_running(self):
         """A stopped synchronization thread degrades the Edge."""
@@ -208,6 +218,7 @@ class HealthApiTestCase(unittest.TestCase):
                     "last_cycle_at": "2026-11-14T03:59:30Z",
                     "failed_tasks": ["pending telemetry"],
                     "behind": False,
+                    "linked": True,
                 },
             },
         )
@@ -215,3 +226,14 @@ class HealthApiTestCase(unittest.TestCase):
     def test_only_answers_get(self):
         """The health endpoint rejects POST with 405."""
         self.assertEqual(self.client.post("/api/v1/health").status_code, 405)
+
+
+class UnlinkedEdgeHealthTestCase(unittest.TestCase):
+    def test_an_enabled_edge_starts_unlinked(self):
+        with patch.dict(os.environ, {"CLOUD_SYNC_ENABLED": "true",
+                                     "CLOUD_API_URL": "http://127.0.0.1:1",
+                                     "CLOUD_SYNC_INTERVAL_SECONDS": "60"}):
+            app = create_app()
+        body = app.test_client().get("/api/v1/health").json
+        self.assertEqual(body["status"], "degraded")
+        self.assertFalse(body["cloud_sync"]["linked"])

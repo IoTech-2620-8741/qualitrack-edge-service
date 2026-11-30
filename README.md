@@ -47,6 +47,9 @@ The QualiTrack nodes are:
     database in the `qualitrack-data` volume (report 4.1.3.4)
   - health of the Edge at `GET /api/v1/health`, which Docker checks every 30
     seconds (ADR-0017)
+  - a dashboard at `/dashboard/` to link the Edge with its Edge Gateway, sign
+    in with the credentials of the Gateway and see the status of the Edge
+    (ADR-0019)
 
 These cover the Edge stories of the QualiTrack Report (epic EP07, TS53–TS64).
 
@@ -73,6 +76,23 @@ counterpart of the Tracking & Telemetry bounded context of the cloud platform.
 - **Anti-corruption layer**: `IamAntiCorruptionLayer` translates IAM's
   authentication into Tracking's own `ReportingDevice`, so Tracking does not
   depend on IAM's model.
+
+### Dashboard
+
+Serves the plain HTML pages with which a technician links the Edge with its
+Edge Gateway, signs in, registers the nodes and unlinks the Edge (ADR-0019,
+ADR-0020).
+
+- **Core concepts**: `OperatorSession`, an operator signed in with the
+  credentials of the Gateway; `EdgeLink`, `Node` and `EdgeStatus`, what the
+  status page shows of the link and the nodes.
+- **Anti-corruption layers**: its `SyncAntiCorruptionLayer` links and unlinks
+  the Edge and lists and registers the nodes through Sync's application
+  services, and its `IamAntiCorruptionLayer` reports the nodes registered in
+  this Edge. Nothing else of the dashboard imports another context.
+- **Services**: `DashboardAccessService` signs operators in and unlinks the
+  Edge; `EdgeAdministrationService` builds the status page and registers the
+  nodes; `LoginThrottle` limits the failed attempts.
 
 ### Sync
 
@@ -215,10 +235,9 @@ settings and does not supply defaults for missing ones.
 | `TEST_DEVICE_API_KEY` | Local-only API key of the test node; required when seeding is enabled |
 | `HOST` | Address the service listens on; `0.0.0.0` lets the nodes of the local network reach it |
 | `PORT` | Port the service listens on |
+| `DASHBOARD_PORT` | Optional, 8000 by default. Port the [dashboard](#dashboard) answers on; it must differ from `PORT` in production. `.env.example` sets it to `5000` for development, so `python app.py` serves everything; there the session cookie is `Secure` only over HTTPS, so the dashboard also works over plain HTTP |
 | `CLOUD_SYNC_ENABLED` | Connects the Edge with the QualiTrack Cloud REST API |
 | `CLOUD_API_URL` | Base URL of the cloud, without `/api/v1`; it must use `https` in production |
-| `CLOUD_DEVICE_ID` | Identifier of this Edge Gateway in the cloud (its `sensorExternalId`) |
-| `CLOUD_API_KEY` | API key the cloud issued for this Edge Gateway; keep it out of version control |
 | `CLOUD_SYNC_INTERVAL_SECONDS` | Seconds between two synchronizations of the background thread |
 | `SYNCED_RETENTION_DAYS` | Optional, 7 by default. Days the Edge keeps a reading or action after the cloud accepted it; then it deletes it |
 | `REJECTED_RETENTION_DAYS` | Optional, 90 by default. Days the Edge keeps a reading or action the cloud refused for good; then it deletes it |
@@ -236,9 +255,15 @@ there are.
 
 The Edge authenticates in the cloud as an Edge Gateway (ADR-0014). In
 QualiTrack, register the Edge Gateway, place it in the environment it serves
-and generate its API key, which the cloud shows only once. Then set
-`CLOUD_DEVICE_ID` (the identifier of the Gateway) and `CLOUD_API_KEY` with the
-other `CLOUD_*` settings and check the connection:
+and generate its API key, which the cloud shows only once. The credentials of
+the Gateway are not settings (ADR-0019): set `CLOUD_SYNC_ENABLED=true` with the
+other `CLOUD_*` settings, start the service, open the [dashboard](#dashboard)
+and link the Edge with the DEVICE ID of the Gateway and its API KEY. The Edge
+checks them against the cloud before it keeps them, and keeps nothing when the
+cloud refuses them or cannot be reached. Until it is linked, the Edge keeps
+serving the nodes and stores their readings and actions as `PENDING`, and
+`GET /api/v1/health` reports `degraded` with `cloud_sync.linked` set to
+`false`. Once it is linked, check the connection:
 
 ```sh
 flask --app app cloud sync
@@ -247,11 +272,14 @@ flask --app app cloud profiles
 ```
 
 If the station loses the key or it is exposed, regenerate it in the detail of
-the Edge Gateway (platform 2.2.0): the previous key stops working at once, so
-set the new one in `CLOUD_API_KEY` and restart the service. A Gateway that is
-in maintenance, out of service, inactive or not placed in an environment cannot
-connect: the cloud answers `403` with the reason, which the synchronization
-logs.
+the Edge Gateway (platform 2.2.0): the previous key stops working at once. The
+cloud answers `401` to it, so within one synchronization cycle the Edge unlinks
+itself and closes every dashboard session; then link it again with the new
+API KEY at `/dashboard/sign-in`. Unlinking keeps the nodes, the profiles, the
+registry copy and the pending records. A Gateway that is in maintenance, out of
+service, inactive or not placed in an environment cannot connect: the cloud
+answers `403` with the reason, which the synchronization logs. A `403` does not
+unlink the Edge.
 
 `cloud sync` runs now what the background thread runs every
 `CLOUD_SYNC_INTERVAL_SECONDS` while the service is up:
@@ -283,7 +311,9 @@ logs.
    - Cloud not reachable, a server error, a rejected API key or a Gateway
      the cloud does not let connect: the
      synchronization stops once the four records in flight are answered, the
-     records keep their state and the next cycle retries them.
+     records keep their state and the next cycle retries them. A rejected API
+     key also unlinks the Edge, so the next cycles wait until it is linked
+     again.
 4. It deletes the records that became `SYNCED` more than
    `SYNCED_RETENTION_DAYS` ago and the `REJECTED` ones older than
    `REJECTED_RETENTION_DAYS`, counted from the moment the Edge received them.
@@ -304,6 +334,12 @@ flask --app app devices list
 `flask --app app devices rotate-key <device_id>` gives a node a new key and
 invalidates the previous one. `flask --app app devices revoke <device_id>`
 stops a node from signing in. These operations are not exposed over HTTP.
+
+Instead of the command, a technician can register the nodes in the dashboard
+(see "Dashboard"): it lists the nodes the cloud assigns to this Edge, offers
+*Register* for those that are operational and in an environment, and shows
+the API key of the node once. Write it to the firmware right away; the page
+is not shown again.
 
 In development, a node the cloud assigns to this Edge can also obtain its key
 itself with `POST /api/v1/devices/enroll` (see the API contract).
@@ -335,7 +371,9 @@ the service `qualitrack-edge`: the Edge REST API on Gunicorn with one worker
 process, as SQLite and the synchronization thread expect, which also starts the
 background synchronization with the cloud. The named volume `qualitrack-data`
 keeps the SQLite database, so the readings survive a restart or the recreation
-of the container. The container restarts with the station.
+of the container. The service `caddy` serves the dashboard over HTTPS on port
+`443` and forwards it to port `8000` of the Edge, which is not published
+(ADR-0021). The containers restart with the station.
 
 ### 1. Configure the station
 
@@ -344,10 +382,14 @@ cp .env.example .env.production
 ```
 
 In `.env.production`, set `TEST_DEVICE_ID` (required by the settings even
-without the test node) and the `CLOUD_*` settings of the Edge Gateway, with
-an `https` URL. `docker-compose.yml` fixes the production values: `APP_ENV`,
-`DEBUG=false`, `SEED_TEST_DEVICE=false`, `DATABASE_PATH=/data/edge.db`, `HOST`
-and `PORT`. Keep `.env.production` out of version control.
+without the test node), `EDGE_HOSTNAME` (the address of the station that the
+technicians type in the browser, for example `192.168.1.50`) and
+`CLOUD_SYNC_ENABLED` and `CLOUD_API_URL`, with an `https` URL. The Edge
+Gateway credentials are not settings: the technician links the Gateway from the
+dashboard after the first start (step 3). `docker-compose.yml` fixes the
+production values: `APP_ENV`, `DEBUG=false`, `SEED_TEST_DEVICE=false`,
+`DATABASE_PATH=/data/edge.db`, `HOST`, `PORT` and `DASHBOARD_PORT=8000`. Keep
+`.env.production` out of version control.
 
 ### 2. Start the service
 
@@ -357,14 +399,30 @@ docker compose logs -f qualitrack-edge
 ```
 
 The Edge listens on port `5000` of the station; the nodes use
-`http://<station address>:5000/api/v1`. Docker checks
+`http://<station address>:5000/api/v1`, over plain HTTP as always. Port `443`
+of the station must be free for Caddy. Docker checks
 `GET /api/v1/health` every 30 seconds: `docker compose ps` shows the container
 as `healthy`, or `unhealthy` when the database cannot be read. Docker does not
 restart an unhealthy container by itself; check `docker compose logs`.
 
-### 3. Register the nodes and check the cloud
+### 3. Trust the certificate and link the Gateway
 
-The `flask` commands run inside the container:
+Caddy signs the certificate of `EDGE_HOSTNAME` with its own local CA. Export the
+root of that CA once and install it in the browser of each technician:
+
+```sh
+docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt ./qualitrack-edge-root.crt
+```
+
+If the volume `caddy-data` is deleted, Caddy creates a new CA and the root must
+be installed again. Then open `https://<EDGE_HOSTNAME>/dashboard/` and link the
+Edge Gateway at `https://<EDGE_HOSTNAME>/dashboard/sign-in`, with its DEVICE ID
+and API KEY (see Dashboard).
+
+### 4. Register the nodes and check the cloud
+
+The nodes can be registered from the dashboard, or with the `flask` commands,
+which run inside the container:
 
 ```sh
 docker compose exec qualitrack-edge flask --app app devices register ENV-001 ENVIRONMENTAL_DEVICE
@@ -373,17 +431,69 @@ docker compose exec qualitrack-edge flask --app app cloud sync
 docker compose exec qualitrack-edge flask --app app cloud pending
 ```
 
-### 4. Update the service
+### 5. Update the service
 
 ```sh
 git pull
 docker compose up -d --build
 ```
 
+To update from 1.1.1, set `EDGE_HOSTNAME` in `.env.production` before
+`docker compose up -d --build`. `CLOUD_DEVICE_ID` and `CLOUD_API_KEY` are no
+longer read. Copy their values before removing them: they are the DEVICE ID and
+the API KEY that the technician types in the dashboard, and the cloud shows the
+key only once. After the update, link the Edge once from the dashboard
+(step 3); until then it keeps serving the nodes and stores their telemetry as
+`PENDING`.
+
 `docker compose down` stops the service and keeps the volume; only
 `docker compose down -v` deletes the database. The CI builds the image for
 `linux/arm64`, the architecture of the Raspberry Pi 4, and runs the compose
 file to check the service, its health check, the commands and the volume.
+
+## Dashboard
+
+The dashboard (`/dashboard/`) is a few plain HTML pages, without JavaScript,
+for the technicians of the station (ADR-0019). It answers only on
+`DASHBOARD_PORT`; on any other port `/dashboard/` answers `404`. Its session
+cookie is `Secure`, so the browser must reach it over HTTPS or on `localhost`.
+
+- **Link this Edge**: while the Edge is not linked, the sign-in page asks for
+  the DEVICE ID of the Edge Gateway and its API KEY. The Edge checks them
+  against the cloud before it keeps them, so linking needs internet.
+- **Sign in**: once the Edge is linked, the same page signs in with the same
+  DEVICE ID and API KEY. The Edge compares them with the stored ones, so
+  signing in works without internet. After five failed attempts within a
+  minute, it refuses every attempt until that minute has passed.
+- **Status**: the DEVICE ID of the Gateway, when the Edge was linked, the
+  health of the Edge, the time of the last synchronization cycle and
+  *Sign out*.
+- **Nodes**: the nodes the cloud assigns to this Edge, with their type, status
+  and whether they are registered or revoked in the Edge. *Register* appears
+  only for the operational nodes that are in an environment, and shows the API
+  key of the node once (ADR-0020). A line lists the nodes registered in the Edge
+  that the cloud no longer assigns to it. Rotating and revoking keys stay in
+  `flask devices`.
+- **Unlink**: type the DEVICE ID of the Gateway to unlink the Edge and close
+  every session. The nodes, profiles and pending records are kept.
+- With `CLOUD_SYNC_ENABLED=false`, the dashboard only says that the
+  synchronization is disabled.
+
+The pages never show the API KEY back. A session ends after 30 idle minutes,
+after 8 hours, at *Sign out* or when the service restarts.
+
+When the API KEY is regenerated in the cloud, the cloud answers `401` to the old
+one: within one synchronization cycle the Edge unlinks itself, closes every
+session, and the sign-in page says when the cloud rejected the key. Link the
+Edge again with the new API KEY. Until then it keeps serving the nodes and
+storing their records as `PENDING`. A `403` does not unlink the Edge.
+
+In development, open `http://localhost:5000/dashboard/`: `.env.example` sets
+`DASHBOARD_PORT` to the same port as `PORT`. Browsers keep `Secure` cookies on
+`localhost`, but not over HTTP to an IP address, so the sign-in does not stick
+at `http://<IP>:5000/dashboard/`. Linking or signing in over plain
+`http://<IP>:5000/dashboard/` also sends the API KEY of the Gateway in clear
+over the LAN, so use it only for development.
 
 ## API Contract
 
@@ -397,8 +507,9 @@ With the service running, the OpenAPI document of these routes is served at
 
 Needs no API key, so Docker and a technician of the local network can call
 it; it shows no identifiers, keys or error messages (ADR-0017). The Edge is
-`ok` while its database answers. A cloud synchronization that failed in its
-last cycle, stopped, or ended no cycle in three intervals makes it
+`ok` while its database answers. While the synchronization is enabled, an
+Edge that is not linked to its Edge Gateway, or a synchronization that failed
+in its last cycle, stopped, or ended no cycle in three intervals, makes it
 `degraded`, while the nodes are still served and their records stay
 `PENDING`.
 
@@ -416,14 +527,17 @@ last cycle, stopped, or ended no cycle in three intervals makes it
     "running": true,
     "last_cycle_at": "2026-11-14T04:00:00Z",
     "failed_tasks": ["pending telemetry"],
-    "behind": false
+    "behind": false,
+    "linked": true
   }
 }
 ```
 
 `failed_tasks` names the tasks of the last cycle that failed: `device
 registry`, `environmental profiles`, `pending telemetry` or `telemetry purge`;
-`docker compose logs` has the reason. While `CLOUD_SYNC_ENABLED` is `false`,
+`docker compose logs` has the reason. `linked` is `false` while the Edge holds
+no Edge Gateway credentials: before a technician links it in the dashboard, and
+after the cloud rejects its API KEY. While `CLOUD_SYNC_ENABLED` is `false`,
 `cloud_sync` is `{"enabled": false}`. `flask --app app cloud pending` counts
 the pending records, which the check leaves out so that it stays cheap.
 
