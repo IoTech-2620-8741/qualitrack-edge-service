@@ -379,7 +379,7 @@ cp .env.example .env.production
 In `.env.production`, set `TEST_DEVICE_ID` (required by the settings even
 without the test node), `EDGE_HOSTNAME` (the address of the station that the
 technicians type in the browser, for example `192.168.1.50`) and
-`CLOUD_SYNC_ENABLED` and `CLOUD_BASE_URL`, with an `https` URL. The Edge
+`CLOUD_SYNC_ENABLED` and `CLOUD_API_URL`, with an `https` URL. The Edge
 Gateway credentials are not settings: the technician links the Gateway from the
 dashboard after the first start (step 3). `docker-compose.yml` fixes the
 production values: `APP_ENV`, `DEBUG=false`, `SEED_TEST_DEVICE=false`,
@@ -435,9 +435,11 @@ docker compose up -d --build
 
 To update from 1.1.1, set `EDGE_HOSTNAME` in `.env.production` before
 `docker compose up -d --build`. `CLOUD_DEVICE_ID` and `CLOUD_API_KEY` are no
-longer read and can be removed from it. After the update, link the Edge once
-from the dashboard (step 3); until then it keeps serving the nodes and stores
-their telemetry as `PENDING`.
+longer read. Copy their values before removing them: they are the DEVICE ID and
+the API KEY that the technician types in the dashboard, and the cloud shows the
+key only once. After the update, link the Edge once from the dashboard
+(step 3); until then it keeps serving the nodes and stores their telemetry as
+`PENDING`.
 
 `docker compose down` stops the service and keeps the volume; only
 `docker compose down -v` deletes the database. The CI builds the image for
@@ -500,8 +502,9 @@ With the service running, the OpenAPI document of these routes is served at
 
 Needs no API key, so Docker and a technician of the local network can call
 it; it shows no identifiers, keys or error messages (ADR-0017). The Edge is
-`ok` while its database answers. A cloud synchronization that failed in its
-last cycle, stopped, or ended no cycle in three intervals makes it
+`ok` while its database answers. While the synchronization is enabled, an
+Edge that is not linked to its Edge Gateway, or a synchronization that failed
+in its last cycle, stopped, or ended no cycle in three intervals, makes it
 `degraded`, while the nodes are still served and their records stay
 `PENDING`.
 
@@ -519,14 +522,17 @@ last cycle, stopped, or ended no cycle in three intervals makes it
     "running": true,
     "last_cycle_at": "2026-11-14T04:00:00Z",
     "failed_tasks": ["pending telemetry"],
-    "behind": false
+    "behind": false,
+    "linked": true
   }
 }
 ```
 
 `failed_tasks` names the tasks of the last cycle that failed: `device
 registry`, `environmental profiles`, `pending telemetry` or `telemetry purge`;
-`docker compose logs` has the reason. While `CLOUD_SYNC_ENABLED` is `false`,
+`docker compose logs` has the reason. `linked` is `false` while the Edge holds
+no Edge Gateway credentials: before a technician links it in the dashboard, and
+after the cloud rejects its API KEY. While `CLOUD_SYNC_ENABLED` is `false`,
 `cloud_sync` is `{"enabled": false}`. `flask --app app cloud pending` counts
 the pending records, which the check leaves out so that it stays cheap.
 

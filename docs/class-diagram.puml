@@ -447,13 +447,18 @@ package "Shared" #E8FFE8 {
     }
 
     class CloudSession {
-      +__init__(base_url, device_id, api_key, http_client=None)
+      +__init__(base_url, device_id=None, api_key=None, http_client=None)
+      +is_linked: bool
       +device_id: str
+      +set_credentials(device_id, api_key)
+      +clear_credentials()
+      +with_credentials(device_id, api_key): CloudSession
+      +on_rejected_credentials(callback)
       +request(method, path, json=None): Response
     }
 
     class CloudSyncScheduler {
-      +__init__(interval_seconds, tasks, clock=None)
+      +__init__(interval_seconds, tasks, clock=None, ready=None)
       +interval_seconds: int
       +is_running: bool
       +started_at: datetime | None
@@ -471,7 +476,7 @@ package "Shared" #E8FFE8 {
     class CloudRequestError
 
     class EdgeHealthCheck {
-      +__init__(database_check, scheduler, clock=None)
+      +__init__(database_check, scheduler, clock=None, linked=None)
       +report(): HealthReport
     }
 
@@ -487,6 +492,7 @@ package "Shared" #E8FFE8 {
       +last_cycle_at: datetime | None
       +failed_tasks: tuple[str, ...]
       +behind: bool
+      +linked: bool
       +degraded: bool
     }
 

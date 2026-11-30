@@ -4,7 +4,7 @@
 # recreation of the container. The service caddy serves the dashboard over HTTPS
 # on port 443; the nodes keep using plain HTTP on port 5000.
 #
-#   cp .env.example .env.production    # then set TEST_DEVICE_ID, EDGE_HOSTNAME and CLOUD_SYNC_ENABLED/CLOUD_BASE_URL
+#   cp .env.example .env.production    # then set TEST_DEVICE_ID, EDGE_HOSTNAME and CLOUD_SYNC_ENABLED/CLOUD_API_URL
 #   docker compose up -d --build
 #   # then link the Gateway from https://<EDGE_HOSTNAME>/dashboard/sign-in
 services:

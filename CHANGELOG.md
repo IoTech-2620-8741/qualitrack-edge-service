@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- The `CLOUD_DEVICE_ID` and `CLOUD_API_KEY` settings. An Edge that updates from 1.1.1 keeps serving the nodes and stores their telemetry as `PENDING` until it is linked in the dashboard (ADR-0019).
+- The `CLOUD_DEVICE_ID` and `CLOUD_API_KEY` settings. Copy their values before removing them: they are the DEVICE ID and the API KEY to type in the dashboard, and the cloud shows the key only once. An Edge that updates from 1.1.1 keeps serving the nodes and stores their telemetry as `PENDING` until it is linked in the dashboard (ADR-0019).
 
 ## [1.1.1] - 2026-11-28
 

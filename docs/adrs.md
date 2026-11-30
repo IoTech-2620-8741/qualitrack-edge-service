@@ -26,7 +26,8 @@ Each record includes:
 - **Status**: Accepted
 - **Date**: 2026-11-03
 - **Amended by**: ADR-0015, which moves the cloud synchronization to the Sync context;
-  ADR-0017, which gives Shared an interfaces layer for the health of the Edge
+  ADR-0017, which gives Shared an interfaces layer for the health of the Edge;
+  ADR-0019, which adds the Dashboard context for the operators of the station
 
 ### Context
 
@@ -628,6 +629,7 @@ registered again; `flask devices rotate-key` replaces it with a SHA-256 one.
 - **Status**: Accepted
 - **Date**: 2026-11-14
 - **Amends**: ADR-0001
+- **Amended by**: ADR-0019, which also counts an Edge that is not linked as `degraded`
 
 ### Context
 
@@ -721,7 +723,7 @@ whichever header brings it.
 
 - **Status**: Accepted
 - **Date**: 2026-11-29
-- **Amends**: ADR-0014
+- **Amends**: ADR-0001, ADR-0014, ADR-0017
 
 ### Context
 
@@ -744,6 +746,12 @@ once: from then on the old key gets a 401.
   new key. The scheduler and `flask cloud sync` detect it. A 403 does not unlink.
 - Unlinking, by hand or because of a 401, keeps the nodes, the profiles, the
   registry and the pending records.
+- A new Dashboard context serves the operators. It may use `sync.application`,
+  `sync.domain`, `shared.infrastructure` and the `DeviceType` of the Tracking
+  domain, never the infrastructure of another context, and no context imports
+  `dashboard`.
+- `/api/v1/health` reports `cloud_sync.linked`. The `degraded` rule of ADR-0017
+  also covers an enabled synchronization while the Edge is not linked.
 
 ### Consequences
 
