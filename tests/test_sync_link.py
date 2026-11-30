@@ -199,6 +199,14 @@ class GatewayLinkServiceTestCase(unittest.TestCase):
         self.assertEqual(self.gateway.deactivated, 0)
         self.assertIsNone(service.rejected_at)
 
+    def test_stops_sending_a_key_whose_link_another_process_dropped(self):
+        service = self.build()
+        service.link("EDGE-001", "gateway-secret")
+        self.repository.delete()
+        self.assertFalse(service.drop_rejected_link("EDGE-001", "gateway-secret"))
+        self.assertEqual(self.gateway.deactivated, 1)
+        self.assertIsNone(service.rejected_at)
+
 
 class CloudCredentialGatewayTestCase(unittest.TestCase):
     def test_verifies_with_the_candidate_credentials_only(self):

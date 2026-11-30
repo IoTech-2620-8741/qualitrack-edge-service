@@ -453,11 +453,17 @@ class GatewayLinkApplicationService:
 
         Returns:
             ``True`` when the stored link had them and is gone. ``False`` when
-            there is no link or it has other credentials (a late 401 for an old key).
+            there is no link (another process, such as ``flask cloud sync``,
+            dropped it, so the cloud session only stops sending the key) or it
+            has other credentials (a late 401 for an old key).
         """
         with self._lock:
             link = self._gateway_link_repository.find()
-            if link is None or not link.accepts(device_id, api_key):
+            if link is None:
+                if self._credential_gateway is not None:
+                    self._credential_gateway.deactivate()
+                return False
+            if not link.accepts(device_id, api_key):
                 return False
             self._gateway_link_repository.delete()
             if self._credential_gateway is not None:
