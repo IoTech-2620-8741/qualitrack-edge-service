@@ -7,7 +7,9 @@ class ContextDependencyTestCase(unittest.TestCase):
     """Checks the dependency rules between the bounded contexts.
 
     Tracking must not depend on Sync, and Sync may use the model and contracts
-    of Tracking but not its infrastructure or interfaces (ADR-0015).
+    of Tracking but not its infrastructure or interfaces (ADR-0015). No other
+    context depends on the dashboard, and the dashboard uses no infrastructure
+    of the other contexts.
     """
 
     def test_tracking_does_not_depend_on_sync(self):
@@ -30,6 +32,32 @@ class ContextDependencyTestCase(unittest.TestCase):
             str(module.relative_to(sync.parent))
             for module in sorted(sync.rglob("*.py"))
             if re.search(r"^\s*(from|import)\s+tracking\.(infrastructure|interfaces)\b",
+                         module.read_text(), re.MULTILINE)
+        ]
+
+        self.assertEqual(dependent, [])
+
+    def test_no_context_depends_on_the_dashboard(self):
+        """No module of IAM, Tracking, Sync or Shared imports the dashboard."""
+        root = Path(__file__).resolve().parent.parent
+
+        dependent = [
+            str(module.relative_to(root))
+            for context in ("iam", "tracking", "sync", "shared")
+            for module in sorted((root / context).rglob("*.py"))
+            if re.search(r"^\s*(from|import)\s+dashboard\b", module.read_text(), re.MULTILINE)
+        ]
+
+        self.assertEqual(dependent, [])
+
+    def test_the_dashboard_uses_no_infrastructure_of_other_contexts(self):
+        """No module of the dashboard imports the infrastructure of IAM, Tracking or Sync."""
+        dashboard = Path(__file__).resolve().parent.parent / "dashboard"
+
+        dependent = [
+            str(module.relative_to(dashboard.parent))
+            for module in sorted(dashboard.rglob("*.py"))
+            if re.search(r"^\s*(from|import)\s+(iam|tracking|sync)\.infrastructure\b",
                          module.read_text(), re.MULTILINE)
         ]
 
