@@ -153,8 +153,10 @@ def submit_sign_in():
     except ValueError:
         return _sign_in_page("Enter the DEVICE ID and the API KEY of the Edge Gateway.", 400)
     response = redirect(url_for("dashboard.index"), 303)
-    # No max_age: the server ends the session, the cookie only carries its token.
-    response.set_cookie(SESSION_COOKIE, operator.token, secure=True, httponly=True, samesite="Strict",
+    # No max_age: the server ends the session, the cookie only carries its token. Secure in production, where
+    # Caddy serves HTTPS; in development only over HTTPS, since browsers drop a Secure cookie sent over plain HTTP.
+    secure = current_app.config["APP_ENV"] == "production" or request.is_secure
+    response.set_cookie(SESSION_COOKIE, operator.token, secure=secure, httponly=True, samesite="Strict",
                         path="/dashboard")
     return response
 

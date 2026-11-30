@@ -235,7 +235,7 @@ settings and does not supply defaults for missing ones.
 | `TEST_DEVICE_API_KEY` | Local-only API key of the test node; required when seeding is enabled |
 | `HOST` | Address the service listens on; `0.0.0.0` lets the nodes of the local network reach it |
 | `PORT` | Port the service listens on |
-| `DASHBOARD_PORT` | Optional, 8000 by default. Port the [dashboard](#dashboard) answers on; it must differ from `PORT` in production. `.env.example` sets it to `5000` for development, so `python app.py` serves everything |
+| `DASHBOARD_PORT` | Optional, 8000 by default. Port the [dashboard](#dashboard) answers on; it must differ from `PORT` in production. `.env.example` sets it to `5000` for development, so `python app.py` serves everything; there the session cookie is `Secure` only over HTTPS, so the dashboard also works over plain HTTP |
 | `CLOUD_SYNC_ENABLED` | Connects the Edge with the QualiTrack Cloud REST API |
 | `CLOUD_API_URL` | Base URL of the cloud, without `/api/v1`; it must use `https` in production |
 | `CLOUD_SYNC_INTERVAL_SECONDS` | Seconds between two synchronizations of the background thread |

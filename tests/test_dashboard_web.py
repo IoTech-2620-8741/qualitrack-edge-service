@@ -115,6 +115,18 @@ class DashboardWebTestCase(unittest.TestCase):
         self.assertNotIn(b"gateway-secret", page.data)
         self.assertTrue(self.linked())
 
+    def test_in_development_a_plain_http_sign_in_gets_a_cookie_without_secure(self):
+        """Browsers drop a Secure cookie over HTTP, so in development it is Secure only over HTTPS."""
+        url = "http://192.168.1.50:8000"
+        response = self.client.post("/dashboard/sign-in", data={"device_id": "EDGE-001", "api_key": "gateway-secret"},
+                                    base_url=url, headers={"Origin": url})
+        self.assertEqual(response.status_code, 303)
+        cookie = response.headers["Set-Cookie"]
+        self.assertNotIn("Secure", cookie)
+        for flag in ("HttpOnly", "SameSite=Strict", "Path=/dashboard"):
+            self.assertIn(flag, cookie)
+        self.assertEqual(self.client.get("/dashboard/", base_url=url).status_code, 200)
+
     def test_keeps_nothing_when_the_cloud_refuses_the_link(self):
         response = self.link("wrong-secret")
         self.assertEqual(response.status_code, 401)
