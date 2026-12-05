@@ -11,7 +11,7 @@ from flask import current_app, jsonify
 from flask_openapi3 import APIBlueprint, Tag
 from pydantic import BaseModel, Field
 
-from shared.infrastructure.health import CloudSyncHealth, HealthStatus
+from shared.infrastructure.health import BrokerHealth, CloudSyncHealth, HealthStatus
 
 health_api = APIBlueprint("health_api", __name__)
 SHARED_TAG = Tag(name="Shared", description="Shared infrastructure")
@@ -39,6 +39,22 @@ class CloudSyncResponse(BaseModel):
     linked: bool | None = None
 
 
+class BrokerResponse(BaseModel):
+    """State of the connection with the MQTT broker of the station (ADR-0022).
+
+    Only ``enabled`` is present while the reception through MQTT is disabled.
+
+    Attributes:
+        enabled: Whether ``MQTT_ENABLED`` is on.
+        connected: Whether the Edge is connected to the broker.
+        last_connected_at: ISO 8601 UTC time the broker last accepted the Edge.
+    """
+
+    enabled: bool
+    connected: bool | None = None
+    last_connected_at: str | None = Field(None, description="ISO 8601 UTC time of the last connection.")
+
+
 class HealthResponse(BaseModel):
     """Body of the health report of the Edge.
 
@@ -46,11 +62,13 @@ class HealthResponse(BaseModel):
         status: ``ok``, ``degraded`` or ``unavailable``.
         database: ``ok`` or ``unavailable``.
         cloud_sync: State of the background cloud synchronization.
+        mqtt: State of the connection with the MQTT broker.
     """
 
     status: str = Field(..., description="'ok', 'degraded' or 'unavailable'.")
     database: str = Field(..., description="'ok' or 'unavailable'.")
     cloud_sync: CloudSyncResponse
+    mqtt: BrokerResponse
 
 
 def _iso(value) -> str | None:
@@ -70,6 +88,16 @@ def _cloud_sync_resource(cloud_sync: CloudSyncHealth) -> dict:
     }
 
 
+def _broker_resource(broker: BrokerHealth) -> dict:
+    if not broker.enabled:
+        return {"enabled": False}
+    return {
+        "enabled": True,
+        "connected": broker.connected,
+        "last_connected_at": _iso(broker.last_connected_at),
+    }
+
+
 @health_api.get(
     "/api/v1/health",
     summary="Check Edge health",
@@ -80,8 +108,9 @@ def check_health():
     """Report whether the Edge can serve the nodes and how the synchronization goes.
 
     Responses: ``200`` with ``status`` ``ok``, or ``degraded`` while the cloud
-    synchronization fails, falls behind or stopped (the Edge keeps receiving
-    and storing the telemetry); ``503`` with ``status`` ``unavailable`` when
+    synchronization fails, falls behind or stopped, or while the Edge is not
+    connected to an enabled MQTT broker (the Edge keeps receiving and storing
+    the telemetry over HTTP); ``503`` with ``status`` ``unavailable`` when
     the database cannot be read.
     """
     report = current_app.extensions["edge_health_check"].report()
@@ -89,6 +118,7 @@ def check_health():
         "status": report.status.value,
         "database": "ok" if report.database_available else "unavailable",
         "cloud_sync": _cloud_sync_resource(report.cloud_sync),
+        "mqtt": _broker_resource(report.broker),
     })
     response.headers["Cache-Control"] = "no-store"
     return response, 503 if report.status is HealthStatus.UNAVAILABLE else 200

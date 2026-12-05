@@ -9,6 +9,7 @@ from app import create_app
 from shared.infrastructure.cloud_sync_scheduler import CloudSyncCycle, CloudSyncScheduler
 from shared.infrastructure.database import database_available, db
 from shared.infrastructure.health import (
+    BrokerHealth,
     CloudSyncHealth,
     EdgeHealthCheck,
     HealthReport,
@@ -24,6 +25,12 @@ class FakeScheduler:
         self.started_at = started_at
         self.last_cycle = last_cycle
         self.interval_seconds = interval_seconds
+
+
+class FakeBroker:
+    def __init__(self, connected, last_connected_at=None):
+        self.is_connected = connected
+        self.last_connected_at = last_connected_at
 
 
 class FakeHealthCheck:
@@ -126,6 +133,22 @@ class EdgeHealthCheckTestCase(unittest.TestCase):
                 self.assertIsNone(report.cloud_sync.last_cycle_at)
                 self.assertEqual(report.cloud_sync.behind, behind)
 
+    def test_is_degraded_but_serving_while_an_enabled_broker_is_disconnected(self):
+        """The nodes fall back to HTTP, so a lost broker only degrades the Edge."""
+        broker = FakeBroker(connected=False, last_connected_at=NOW - timedelta(minutes=2))
+
+        report = EdgeHealthCheck(lambda: True, None, clock=lambda: NOW, broker=broker).report()
+
+        self.assertEqual(report.status, HealthStatus.DEGRADED)
+        self.assertEqual(report.broker, BrokerHealth(True, False, NOW - timedelta(minutes=2)))
+
+    def test_is_ok_while_connected_to_the_broker_and_reports_it_disabled_without_one(self):
+        """A connected broker keeps the Edge ok; without a consumer the broker is disabled."""
+        connected = EdgeHealthCheck(lambda: True, None, broker=FakeBroker(connected=True, last_connected_at=NOW))
+
+        self.assertEqual(connected.report().status, HealthStatus.OK)
+        self.assertEqual(health_check().report().broker, BrokerHealth(enabled=False))
+
     def test_reads_the_last_cycle_of_the_scheduler(self):
         """The health check reads the last cycle from the real scheduler."""
         scheduler = CloudSyncScheduler(60, [("device registry", lambda: None)], clock=lambda: NOW)
@@ -178,7 +201,9 @@ class HealthApiTestCase(unittest.TestCase):
         response = self.client.get("/api/v1/health")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json, {"status": "ok", "database": "ok", "cloud_sync": {"enabled": False}})
+        self.assertEqual(response.json, {
+            "status": "ok", "database": "ok", "cloud_sync": {"enabled": False}, "mqtt": {"enabled": False},
+        })
         self.assertEqual(response.headers["Cache-Control"], "no-store")
 
     def test_answers_503_when_the_database_cannot_be_read(self):
@@ -189,7 +214,10 @@ class HealthApiTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertEqual(
             response.json,
-            {"status": "unavailable", "database": "unavailable", "cloud_sync": {"enabled": False}},
+            {
+                "status": "unavailable", "database": "unavailable",
+                "cloud_sync": {"enabled": False}, "mqtt": {"enabled": False},
+            },
         )
 
     def test_reports_the_state_of_the_synchronization_without_error_details(self):
@@ -220,7 +248,25 @@ class HealthApiTestCase(unittest.TestCase):
                     "behind": False,
                     "linked": True,
                 },
+                "mqtt": {"enabled": False},
             },
+        )
+
+    def test_reports_the_connection_with_the_broker(self):
+        """The response shows whether the Edge is connected to an enabled broker."""
+        broker = BrokerHealth(
+            enabled=True, connected=False, last_connected_at=datetime(2026, 12, 5, 15, 0, 7, 99, tzinfo=UTC)
+        )
+        self.app.extensions["edge_health_check"] = FakeHealthCheck(
+            HealthReport(HealthStatus.DEGRADED, True, CloudSyncHealth(enabled=False), broker)
+        )
+
+        response = self.client.get("/api/v1/health")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.json["mqtt"],
+            {"enabled": True, "connected": False, "last_connected_at": "2026-12-05T15:00:07Z"},
         )
 
     def test_only_answers_get(self):
