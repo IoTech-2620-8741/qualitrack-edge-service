@@ -34,6 +34,7 @@ from iam.interfaces.cli import devices_cli
 from iam.interfaces.services import init_routes as init_iam_routes
 from shared.infrastructure.cloud_session import CloudSession
 from shared.infrastructure.cloud_sync_scheduler import CloudSyncScheduler
+from shared.infrastructure.mqtt_consumer import MqttTelemetryConsumer
 from shared.infrastructure.database import configure_database, database_available, db, init_db
 from shared.infrastructure.health import EdgeHealthCheck
 from shared.interfaces.services import init_routes as init_health_routes
@@ -62,6 +63,7 @@ from tracking.infrastructure.repositories import (
     TelemetryReadingRepository as TelemetryReadingRepositoryImpl,
 )
 from tracking.integration.iam_anti_corruption_layer import IamAntiCorruptionLayer
+from tracking.interfaces.messaging import handle_node_message, telemetry_topic_filter
 from tracking.interfaces.services import init_routes as init_tracking_routes
 
 
@@ -130,7 +132,7 @@ def create_app() -> OpenAPI:
     Returns:
         The configured ``OpenAPI`` application.
     """
-    info = Info(title="QualiTrack Edge Service API", version="2.0.0")
+    info = Info(title="QualiTrack Edge Service API", version="2.1.0")
     security_schemes = {
         "ApiKeyAuth": {"type": "apiKey", "in": "header", "name": "X-API-Key"},
         "BearerAuth": {"type": "http", "scheme": "bearer"},
@@ -211,10 +213,23 @@ def create_app() -> OpenAPI:
             ],
             ready=lambda: cloud_session.is_linked,
         )
+    if app.config["MQTT_ENABLED"]:
+        # The broker is another way in for the telemetry: the messages reach the
+        # same application service as the REST routes (ADR-0022).
+        app.extensions["mqtt_consumer"] = MqttTelemetryConsumer(
+            app.config["MQTT_HOST"],
+            app.config["MQTT_PORT"],
+            app.config["MQTT_USERNAME"],
+            app.config["MQTT_PASSWORD"],
+            app.config["MQTT_CLIENT_ID"],
+            telemetry_topic_filter(app.config["MQTT_TOPIC_PREFIX"]),
+            lambda topic, payload: handle_node_message(app, topic, payload),
+        )
     app.extensions["edge_health_check"] = EdgeHealthCheck(
         database_available,
         app.extensions.get("cloud_sync_scheduler"),
         linked=(lambda: cloud_session.is_linked) if registry_gateway is not None else None,
+        broker=app.extensions.get("mqtt_consumer"),
     )
     # The dashboard reaches Sync and IAM only through its anti-corruption layers (ADR-0019).
     dashboard_edge_link = DashboardSyncAntiCorruptionLayer(gateway_link_service, device_registry_service)
@@ -272,6 +287,24 @@ def start_cloud_sync(app: OpenAPI) -> None:
     scheduler.start()
 
 
+def start_mqtt_consumer(app: OpenAPI) -> None:
+    """Start the reception of the telemetry through the MQTT broker, if it is enabled.
+
+    Like :func:`start_cloud_sync`, it does nothing when ``MQTT_ENABLED`` is off
+    and, in debug mode, starts only in the reloader child process, so a single
+    client holds the session of the Edge in the broker.
+
+    Args:
+        app: The application that holds the ``mqtt_consumer`` extension.
+    """
+    consumer = app.extensions.get("mqtt_consumer")
+    if consumer is None:
+        return
+    if app.config["DEBUG"] and os.environ.get("WERKZEUG_RUN_MAIN") != "true":
+        return
+    consumer.start()
+
+
 app = create_app()
 
 if __name__ == "__main__":
@@ -281,6 +314,7 @@ if __name__ == "__main__":
         )
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     start_cloud_sync(app)
+    start_mqtt_consumer(app)
     app.run(
         debug=app.config["DEBUG"],
         host=app.config["HOST"],

@@ -92,6 +92,7 @@ class EdgeStatus:
         last_cycle_at: When the last synchronization cycle ran, or ``None``.
         nodes: The nodes the cloud assigns, in the order of the registry.
         not_in_cloud: Nodes registered in this Edge that the cloud no longer assigns.
+        broker: Connection with the MQTT broker: ``connected``, ``disconnected`` or ``disabled``.
     """
 
     link: EdgeLink
@@ -99,4 +100,5 @@ class EdgeStatus:
     last_cycle_at: datetime | None
     nodes: tuple[Node, ...]
     not_in_cloud: tuple[str, ...]
+    broker: str = "disabled"
 

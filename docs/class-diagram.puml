@@ -277,6 +277,22 @@ package "Tracking Bounded Context" #DEEAFF {
       +POST /api/v1/control/actuation-events
       +GET /api/v1/configurations/{deviceId}
     }
+
+    class messaging <<MQTT handler>> {
+      +handle_node_message(app, topic, payload): MessageResult
+      +telemetry_topic_filter(topic_prefix): str
+    }
+
+    class MessageResult {
+      +outcome: MessageOutcome
+      +reason: str
+    }
+
+    enum MessageOutcome {
+      STORED
+      DUPLICATE
+      REJECTED
+    }
   }
 }
 
@@ -517,8 +533,16 @@ package "Shared" #E8FFE8 {
 
     class CloudRequestError
 
+    class MqttTelemetryConsumer {
+      +__init__(host, port, username, password, client_id, topic_filter, on_message, client_factory=None, clock=None)
+      +is_connected: bool
+      +last_connected_at: datetime | None
+      +start()
+      +stop()
+    }
+
     class EdgeHealthCheck {
-      +__init__(database_check, scheduler, clock=None, linked=None)
+      +__init__(database_check, scheduler, clock=None, linked=None, broker=None)
       +report(): HealthReport
     }
 
@@ -526,6 +550,14 @@ package "Shared" #E8FFE8 {
       +status: HealthStatus
       +database_available: bool
       +cloud_sync: CloudSyncHealth
+      +broker: BrokerHealth
+    }
+
+    class BrokerHealth {
+      +enabled: bool
+      +connected: bool
+      +last_connected_at: datetime | None
+      +degraded: bool
     }
 
     class CloudSyncHealth {
@@ -555,6 +587,7 @@ package "Shared" #E8FFE8 {
 class create_app {
   +create_app(): OpenAPI
   +start_cloud_sync(app)
+  +start_mqtt_consumer(app)
 }
 
 class wsgi <<Gunicorn entry point>>
@@ -652,6 +685,12 @@ tracking_api --> ContainerReadingRequest : validates
 tracking_api --> ActuationEventRequest : validates
 tracking_api --> TelemetryApplicationService : invokes
 tracking_api --> EnvironmentalProfileApplicationService : invokes
+messaging --> EnvironmentReadingRequest : validates
+messaging --> ContainerReadingRequest : validates
+messaging --> ActuationEventRequest : validates
+messaging --> TelemetryApplicationService : invokes
+messaging ..> MessageResult : returns
+MessageResult --> MessageOutcome
 
 DeviceModel --> db
 TelemetryReadingModel --> db
@@ -664,6 +703,8 @@ EdgeHealthCheck --> CloudSyncScheduler : reads the last cycle
 EdgeHealthCheck ..> HealthReport : returns
 HealthReport --> HealthStatus
 HealthReport --> CloudSyncHealth
+HealthReport --> BrokerHealth
+EdgeHealthCheck --> MqttTelemetryConsumer : reads the connection
 health_api --> EdgeHealthCheck : invokes
 
 create_app ..> AuthApplicationService : composes
@@ -677,6 +718,7 @@ create_app ..> TelemetrySynchronizationApplicationService : composes
 create_app ..> CloudSession : composes when CLOUD_SYNC_ENABLED
 create_app ..> CloudSyncScheduler : registry, profiles, telemetry
 create_app ..> EdgeHealthCheck : composes
+create_app ..> MqttTelemetryConsumer : composes with messaging when MQTT_ENABLED
 create_app ..> DashboardAccessService : composes
 create_app ..> EdgeAdministrationService : composes
 create_app ..> dashboard_web : registers
@@ -686,12 +728,12 @@ create_app ..> sync_api : registers
 create_app ..> health_api : registers
 create_app ..> devices_cli : registers
 create_app ..> cloud_cli : registers
-wsgi ..> create_app : starts cloud sync in the worker
+wsgi ..> create_app : starts cloud sync and the MQTT consumer in the worker
 
 note bottom of create_app
 The database is configured and its tables are created at app creation.
-The background synchronization starts only in the serving process
-(python app.py or Gunicorn through wsgi.py), never in flask commands.
+The background synchronization and the MQTT consumer start only in the
+serving process (python app.py or Gunicorn through wsgi.py), never in flask commands.
 end note
 
 @enduml

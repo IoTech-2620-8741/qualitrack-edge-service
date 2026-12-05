@@ -249,6 +249,62 @@ class LoadConfigTestCase(unittest.TestCase):
             ):
                 load_config(root)
 
+    def test_mqtt_is_disabled_by_default_with_its_defaults(self):
+        """Without MQTT settings the broker is off and the optional settings take their defaults."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_environment_file(root, "development")
+            with patch.dict(os.environ, {"APP_ENV": "development"}, clear=True):
+                config = load_config(root)
+
+        self.assertFalse(config["MQTT_ENABLED"])
+        self.assertIsNone(config["MQTT_HOST"])
+        self.assertIsNone(config["MQTT_PASSWORD"])
+        self.assertEqual(config["MQTT_PORT"], 1883)
+        self.assertEqual(config["MQTT_CLIENT_ID"], "qualitrack-edge")
+        self.assertEqual(config["MQTT_TOPIC_PREFIX"], "qualitrack")
+
+    def test_loads_the_broker_connection_when_mqtt_is_enabled(self):
+        """With MQTT_ENABLED the host and the credentials of the Edge account are loaded."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_environment_file(
+                root, "development", MQTT_ENABLED="true", MQTT_HOST=" mosquitto ", MQTT_PORT="1884",
+                MQTT_USERNAME="qualitrack-edge", MQTT_PASSWORD="broker-secret", MQTT_CLIENT_ID="edge-lab",
+                MQTT_TOPIC_PREFIX="plant",
+            )
+            with patch.dict(os.environ, {"APP_ENV": "development"}, clear=True):
+                config = load_config(root)
+
+        self.assertTrue(config["MQTT_ENABLED"])
+        self.assertEqual(config["MQTT_HOST"], "mosquitto")
+        self.assertEqual(config["MQTT_PORT"], 1884)
+        self.assertEqual(config["MQTT_USERNAME"], "qualitrack-edge")
+        self.assertEqual(config["MQTT_PASSWORD"], "broker-secret")
+        self.assertEqual(config["MQTT_CLIENT_ID"], "edge-lab")
+        self.assertEqual(config["MQTT_TOPIC_PREFIX"], "plant")
+
+    def test_rejects_an_incomplete_or_invalid_broker_connection(self):
+        """An enabled broker needs host and credentials; the port and the prefix are validated."""
+        complete = {"MQTT_ENABLED": "true", "MQTT_HOST": "mosquitto", "MQTT_USERNAME": "qualitrack-edge",
+                    "MQTT_PASSWORD": "broker-secret"}
+        cases = (
+            ({**complete, "MQTT_HOST": ""}, "MQTT_HOST is required when MQTT_ENABLED is true"),
+            ({**complete, "MQTT_USERNAME": " "}, "MQTT_USERNAME is required when MQTT_ENABLED is true"),
+            ({**complete, "MQTT_PASSWORD": ""}, "MQTT_PASSWORD is required when MQTT_ENABLED is true"),
+            ({**complete, "MQTT_PORT": "70000"}, "MQTT_PORT must be between 1 and 65535"),
+            ({**complete, "MQTT_TOPIC_PREFIX": "qualitrack/edge"}, "MQTT_TOPIC_PREFIX must be one topic level"),
+            ({"MQTT_ENABLED": "maybe"}, "MQTT_ENABLED must be a boolean value"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_environment_file(root, "development")
+            for overrides, message in cases:
+                with self.subTest(message=message), patch.dict(
+                    os.environ, {"APP_ENV": "development", **overrides}, clear=True
+                ), self.assertRaisesRegex(ValueError, message):
+                    load_config(root)
+
     def test_rejects_an_incomplete_or_insecure_cloud_connection(self):
         """Incomplete or insecure cloud settings raise ValueError."""
         enabled = {

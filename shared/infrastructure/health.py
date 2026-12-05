@@ -3,8 +3,10 @@
 The Edge is healthy while its SQLite database answers: the nodes can sign in,
 send their readings and read their configuration. The cloud synchronization
 only degrades it, because the Edge keeps the records as ``PENDING`` and sends
-them later (ADR-0007). The check reads the database schema and the last cycle
-the scheduler keeps in memory, so calling it often costs almost nothing.
+them later (ADR-0007). A lost connection with the MQTT broker also degrades it
+only, because the nodes then send their telemetry over HTTP (ADR-0022). The
+check reads the database schema, the last cycle the scheduler keeps in memory
+and the state the MQTT consumer keeps, so calling it often costs almost nothing.
 """
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -12,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from enum import Enum
 
 from shared.infrastructure.cloud_sync_scheduler import CloudSyncScheduler
+from shared.infrastructure.mqtt_consumer import MqttTelemetryConsumer
 
 # Cycles the synchronization may miss before the Edge counts it as behind.
 BEHIND_AFTER_INTERVALS = 3
@@ -52,16 +55,37 @@ class CloudSyncHealth:
 
 
 @dataclass(frozen=True)
+class BrokerHealth:
+    """State of the connection with the MQTT broker of the station.
+
+    Attributes:
+        enabled: Whether ``MQTT_ENABLED`` is on.
+        connected: Whether the broker accepted the Edge and the connection is open.
+        last_connected_at: UTC time the broker last accepted the Edge, or ``None``.
+    """
+
+    enabled: bool
+    connected: bool = False
+    last_connected_at: datetime | None = None
+
+    @property
+    def degraded(self) -> bool:
+        """Whether the broker is enabled but the Edge is not connected to it."""
+        return self.enabled and not self.connected
+
+
+@dataclass(frozen=True)
 class HealthReport:
     """Health of the Edge at one moment."""
 
     status: HealthStatus
     database_available: bool
     cloud_sync: CloudSyncHealth
+    broker: BrokerHealth = BrokerHealth(enabled=False)
 
 
 class EdgeHealthCheck:
-    """Report the health of the database and of the cloud synchronization."""
+    """Report the health of the database, the cloud synchronization and the MQTT broker."""
 
     def __init__(
         self,
@@ -69,10 +93,12 @@ class EdgeHealthCheck:
         scheduler: CloudSyncScheduler | None,
         clock: Callable[[], datetime] | None = None,
         linked: Callable[[], bool] | None = None,
+        broker: MqttTelemetryConsumer | None = None,
     ):
-        """Initialize the check; without a scheduler the synchronization is disabled."""
+        """Initialize the check; without a scheduler or a broker consumer, that part is disabled."""
         self._database_check = database_check
         self._scheduler = scheduler
+        self._broker = broker
         self._linked = linked
         self._clock = clock or (lambda: datetime.now(UTC))
 
@@ -80,13 +106,23 @@ class EdgeHealthCheck:
         """Check the database and read the state of the synchronization."""
         database_available = self._database_check()
         cloud_sync = self._cloud_sync()
+        broker = self._broker_health()
         if not database_available:
             status = HealthStatus.UNAVAILABLE
-        elif cloud_sync.degraded:
+        elif cloud_sync.degraded or broker.degraded:
             status = HealthStatus.DEGRADED
         else:
             status = HealthStatus.OK
-        return HealthReport(status, database_available, cloud_sync)
+        return HealthReport(status, database_available, cloud_sync, broker)
+
+    def _broker_health(self) -> BrokerHealth:
+        if self._broker is None:
+            return BrokerHealth(enabled=False)
+        return BrokerHealth(
+            enabled=True,
+            connected=self._broker.is_connected,
+            last_connected_at=self._broker.last_connected_at,
+        )
 
     def _cloud_sync(self) -> CloudSyncHealth:
         scheduler = self._scheduler
