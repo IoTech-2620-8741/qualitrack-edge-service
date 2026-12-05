@@ -429,7 +429,14 @@ docker run --rm -v "$PWD/mosquitto:/work" eclipse-mosquitto:2.0.23 sh -c 'chown 
 `-c` creates the file: use it only for the first account. The password of
 `qualitrack-edge` goes in `MQTT_PASSWORD` of `.env.production`; the password of
 `qualitrack-node` goes in `MQTT_PASSWORD` of the `secrets.h` of every node,
-which connects with its `DEVICE_ID` as client id. `mosquitto/passwd` holds only
+which connects with its `DEVICE_ID` as client id.
+
+Point the nodes at the broker (`MQTT_BROKER_HOST` in their `secrets.h`) only
+after `GET /api/v1/health` shows `"mqtt": {"enabled": true, "connected": true}`.
+The broker acknowledges each message to the node, not the Edge: before the Edge
+has subscribed once with `MQTT_ENABLED=true`, it has no session to keep them in,
+so it discards them and the node does not post them over HTTP. The `mosquitto`
+service starts with `docker compose up` even while `MQTT_ENABLED` is `false`. `mosquitto/passwd` holds only
 hashes and is ignored by Git. [`mosquitto/acl`](mosquitto/acl) lets the Edge read
 every telemetry topic and each node write only its own. After changing a
 password, run `docker compose restart mosquitto`. Mosquitto 2.0 warns at start
@@ -483,7 +490,7 @@ and `mosquitto_pub` publishes one as a node would (replace the passwords and the
 API key, and keep them out of shared terminals):
 
 ```sh
-docker compose exec mosquitto mosquitto_sub -u qualitrack-edge -P '<edge password>' -t 'qualitrack/#' -v
+docker compose exec mosquitto mosquitto_sub -u qualitrack-edge -P '<edge password>' -t 'qualitrack/nodes/+/telemetry' -v
 docker compose exec mosquitto mosquitto_pub -u qualitrack-node -P '<node password>' -i ENV-001 -q 1 \
   -t qualitrack/nodes/ENV-001/telemetry \
   -m '{"kind":"environment-readings","api_key":"<api key of ENV-001>","device_id":"ENV-001","measured_at":"2026-12-05T10:00:00-05:00","air_quality":412.5}'
@@ -491,7 +498,8 @@ docker compose exec qualitrack-edge flask --app app cloud pending
 ```
 
 `mosquitto_sub` with the account of the Edge does not take its session, as long
-as it uses its own client id (the default one is random). The Edge logs each
+as it uses its own client id (the default one is random); the account may only
+read the telemetry topics, so subscribe to exactly that filter. The Edge logs each
 rejected message with its reason, never with its API key:
 `docker compose logs qualitrack-edge | grep MQTT`. To see that the broker keeps
 the readings while the Edge is down, run `docker compose stop qualitrack-edge`

@@ -879,7 +879,9 @@ no headers for the API key of a node.
   publish commands to a node later.
 - The Edge subscribes with a fixed client id, `clean_session=False` and QoS 1,
   so the broker keeps the messages of its session while it is down and delivers
-  them when it comes back.
+  them when it comes back. It acknowledges a message only after handling it
+  (`manual_ack=True`): a stored or rejected message is acknowledged, while a
+  failure such as a database that cannot be written leaves it unacknowledged.
 - `tracking/interfaces/messaging.py` drops `kind` and `api_key`, validates the
   rest with the request models of the REST routes, requires the device of the
   topic to be the `device_id` of the body, and calls the same
@@ -893,8 +895,11 @@ no headers for the API key of a node.
   `qualitrack-node` account and connect with their `DEVICE_ID` as client id, so
   the ACL lets each one write only its own telemetry topic (`%c`). The password
   file is created with `mosquitto_passwd` at deployment and kept out of Git.
-- `MQTT_ENABLED` is off by default. HTTP stays as it is: the nodes fall back to
-  it when the broker is unreachable, and they still sign in and read their
+- `MQTT_ENABLED` is off by default, and so is the broker of the nodes:
+  `MQTT_BROKER_HOST` is empty in their `secrets.example.h`. A node gets the
+  address of the broker only once `GET /api/v1/health` of its Edge shows
+  `mqtt.connected: true`. HTTP stays as it is: the nodes fall back to it when
+  the broker is unreachable, and they still sign in and read their
   configuration over HTTP.
 - `GET /api/v1/health` and the dashboard report the connection with the broker;
   a lost connection only degrades the Edge.
@@ -905,6 +910,18 @@ no headers for the API key of a node.
   reading: the broker holds them, up to `max_queued_messages`.
 - The broker may deliver a message twice; the repositories store an observation
   once by its natural key (ADR-0008), so a repeated message changes nothing.
+- The broker acknowledges a publish to the node, not the Edge. While no session
+  of the Edge exists in the broker (`MQTT_ENABLED` was never on, or the
+  `mosquitto-data` volume was deleted), the `mosquitto` service still runs, takes
+  the messages of the nodes and discards them, and the nodes do not post them
+  over HTTP. That is why a node is pointed at the broker only after the health
+  of the Edge shows `mqtt.connected: true`.
+- A message the Edge cannot handle stays unacknowledged in the session, and the
+  broker delivers it again only on the next connection of the Edge (a restart
+  of the Edge or of the broker, or a network drop), not at once. Mosquitto stops
+  sending new messages to the Edge after 20 unacknowledged ones
+  (`max_inflight_messages`), so a database that keeps failing shows as readings
+  that stop arriving, while the health of the Edge reports the database.
 - The API keys of the nodes and the broker passwords travel in clear over the
   LAN, as the API keys do over HTTP. TLS on port 8883 is future work.
 - A node that knows the shared password could connect with the client id of
