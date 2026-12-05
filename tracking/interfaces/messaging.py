@@ -12,6 +12,12 @@ broker, so it is tested without one; the MQTT client of
 :mod:`shared.infrastructure.mqtt_consumer` calls it for every message. A
 rejected message is logged and dropped, never raised, so one bad node cannot
 stop the reception of the others. The API key is never logged.
+
+Whatever a node writes in a message ends in a rejection, which the consumer
+acknowledges; only a failure of the Edge itself, such as a database that cannot
+be written, raises and leaves the message in the broker. Otherwise one bad
+message would be delivered again on every connection and hold one of the slots
+the broker keeps for unacknowledged messages.
 """
 
 import json
@@ -106,13 +112,13 @@ def _handle(app: Flask, topic: str, payload: bytes) -> MessageResult:
         return _rejected("not a telemetry topic of a node")
     try:
         message = json.loads(payload)
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return _rejected("the payload is not JSON")
     if not isinstance(message, dict):
         return _rejected("the payload is not a JSON object")
     kind = message.pop("kind", None)
     api_key = message.pop("api_key", None)
-    if kind != ACTUATION_EVENT and kind not in _READING_KINDS:
+    if not isinstance(kind, str) or (kind != ACTUATION_EVENT and kind not in _READING_KINDS):
         return _rejected("unknown kind")
     if not isinstance(api_key, str) or not api_key.strip():
         return _rejected("missing api_key")

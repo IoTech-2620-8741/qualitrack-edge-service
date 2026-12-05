@@ -1,10 +1,15 @@
 import json
 import unittest
+from unittest.mock import patch
+
+from peewee import OperationalError
 
 from app import create_app
 from iam.domain.enums import DeviceType as IamDeviceType
 from tracking.infrastructure.models import ActuationEvent as ActuationEventModel
 from tracking.infrastructure.models import TelemetryReading as TelemetryReadingModel
+from shared.infrastructure.mqtt_consumer import MqttTelemetryConsumer
+from tests.test_mqtt_consumer import FakePahoClient
 from tracking.interfaces.messaging import (
     MessageOutcome,
     handle_node_message,
@@ -120,6 +125,11 @@ class HandleNodeMessageTestCase(unittest.TestCase):
             ("time without offset", self.publish(self.environment_message(measured_at="2026-12-05T10:04:00"))),
             ("not JSON", self.publish(b"\xff not json")),
             ("not an object", self.publish(b"[1, 2]")),
+            ("kind is a list", self.publish(self.environment_message(kind=[]))),
+            ("kind is an object", self.publish(self.environment_message(kind={}))),
+            ("kind is a number", self.publish(self.environment_message(kind=1))),
+            ("api_key is an object", self.publish(self.environment_message(api_key={"key": "x"}))),
+            ("too deeply nested", self.publish(b"[" * 100_000 + b"]" * 100_000)),
             ("other topic", self.publish(
                 self.environment_message(), message_topic=f"qualitrack/nodes/{ENVIRONMENT_NODE}/commands"
             )),
@@ -178,6 +188,48 @@ class HandleNodeMessageTestCase(unittest.TestCase):
             ActuationEventModel.occurred_at == "2026-12-05T15:06:01Z",
         )
         self.assertEqual((stored_event.action, stored_event.sync_status), ("COOLING_ON", "PENDING"))
+
+    def test_the_consumer_acknowledges_every_message_a_node_got_wrong(self):
+        """Bad data is rejected and acknowledged, so it is not delivered again and does not hold the broker."""
+        client = FakePahoClient("qualitrack-edge")
+        consumer = MqttTelemetryConsumer(
+            "mosquitto", 1883, "qualitrack-edge", "broker-secret", "qualitrack-edge",
+            telemetry_topic_filter("qualitrack"),
+            lambda message_topic, payload: handle_node_message(self.app, message_topic, payload),
+            client_factory=lambda client_id: client,
+        )
+        payloads = [
+            json.dumps(self.environment_message(kind=[])).encode(),
+            json.dumps(self.environment_message(kind={})).encode(),
+            json.dumps(self.environment_message(kind="nope")).encode(),
+            json.dumps(self.environment_message(api_key="wrong-key")).encode(),
+            b"[" * 100_000 + b"]" * 100_000,
+        ]
+
+        with self.assertLogs("tracking.interfaces.messaging", "WARNING"):
+            for mid, payload in enumerate(payloads, start=1):
+                client.deliver(topic(ENVIRONMENT_NODE), payload, mid=mid)
+
+        self.assertEqual(client.acknowledged, [(mid, 1) for mid in range(1, len(payloads) + 1)])
+        self.assertIsNotNone(consumer)
+
+    def test_a_database_failure_leaves_the_message_unacknowledged(self):
+        """A failure of the Edge raises, so the consumer leaves the message in the broker."""
+        client = FakePahoClient("qualitrack-edge")
+        MqttTelemetryConsumer(
+            "mosquitto", 1883, "qualitrack-edge", "broker-secret", "qualitrack-edge",
+            telemetry_topic_filter("qualitrack"),
+            lambda message_topic, payload: handle_node_message(self.app, message_topic, payload),
+            client_factory=lambda client_id: client,
+        )
+        message = json.dumps(self.environment_message(measured_at="2026-12-05T10:09:00-05:00")).encode()
+
+        with patch.object(
+            self.app.extensions["telemetry_service"], "record_readings", side_effect=OperationalError("database is locked")
+        ), self.assertLogs("shared.infrastructure.mqtt_consumer", "ERROR"):
+            client.deliver(topic(ENVIRONMENT_NODE), message, mid=9)
+
+        self.assertEqual(client.acknowledged, [])
 
     def test_the_topic_filter_covers_every_node(self):
         """The Edge subscribes to the telemetry topic of every node under its prefix."""
