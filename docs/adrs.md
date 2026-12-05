@@ -318,7 +318,8 @@ the shape of each request at the HTTP boundary.
 
 - **Status**: Accepted
 - **Date**: 2026-11-03
-- **Amended by**: ADR-0021, which adds Caddy to serve the dashboard over HTTPS
+- **Amended by**: ADR-0021, which adds Caddy to serve the dashboard over HTTPS;
+  ADR-0022, which adds the Mosquitto broker that receives the telemetry of the nodes
 
 ### Context
 
@@ -851,3 +852,77 @@ firmware does not change.
 - TLS in Gunicorn: it applies to all its ports and would cut off the nodes.
 - A self-signed certificate without a CA: browsers warn again at every renewal.
 - Let's Encrypt: it needs a public domain.
+
+## ADR-0022: Receive node telemetry through an MQTT broker
+
+- **Status**: Accepted
+- **Date**: 2026-12-05
+- **Amends**: ADR-0010
+
+### Context
+
+The nodes post each reading and action to the Edge over HTTP (ADR-0018). A
+node then waits for the Edge to answer, and a reading sent while the Edge
+restarts is lost unless the node retries it. The course asks for a message
+broker between the nodes and the Edge. The Modest IoT Nano Framework has an
+MQTT client but no broker, and MQTT 3.1.1, which the ESP32 library speaks, has
+no headers for the API key of a node.
+
+### Decision
+
+- Eclipse Mosquitto 2.0 runs on the station as the `mosquitto` service of
+  `docker-compose.yml`, on port 1883, with `persistence true`.
+- A node publishes to `qualitrack/nodes/{deviceId}/telemetry` with QoS 1 a flat
+  JSON object: `kind` (`environment-readings`, `container-readings` or
+  `actuation-event`), `api_key`, and the fields of the body of the REST route of
+  that kind. `qualitrack/nodes/{deviceId}/commands` is reserved for the Edge to
+  publish commands to a node later.
+- The Edge subscribes with a fixed client id, `clean_session=False` and QoS 1,
+  so the broker keeps the messages of its session while it is down and delivers
+  them when it comes back.
+- `tracking/interfaces/messaging.py` drops `kind` and `api_key`, validates the
+  rest with the request models of the REST routes, requires the device of the
+  topic to be the `device_id` of the body, and calls the same
+  `TelemetryApplicationService`: the node is authenticated by IAM with its API
+  key as over HTTP. A rejected message is logged without the key and dropped.
+- `shared/infrastructure/mqtt_consumer.py` holds the Paho client; `app.py`
+  composes it with the handler, so the infrastructure knows no context. It
+  starts with the cloud synchronization in the single Gunicorn worker.
+- The broker refuses anonymous clients. The `qualitrack-edge` account reads
+  every telemetry topic and writes the command topics; the nodes share the
+  `qualitrack-node` account and connect with their `DEVICE_ID` as client id, so
+  the ACL lets each one write only its own telemetry topic (`%c`). The password
+  file is created with `mosquitto_passwd` at deployment and kept out of Git.
+- `MQTT_ENABLED` is off by default. HTTP stays as it is: the nodes fall back to
+  it when the broker is unreachable, and they still sign in and read their
+  configuration over HTTP.
+- `GET /api/v1/health` and the dashboard report the connection with the broker;
+  a lost connection only degrades the Edge.
+
+### Consequences
+
+- A node no longer waits for the Edge, and a restart of the Edge loses no
+  reading: the broker holds them, up to `max_queued_messages`.
+- The broker may deliver a message twice; the repositories store an observation
+  once by its natural key (ADR-0008), so a repeated message changes nothing.
+- The API keys of the nodes and the broker passwords travel in clear over the
+  LAN, as the API keys do over HTTP. TLS on port 8883 is future work.
+- A node that knows the shared password could connect with the client id of
+  another node; the API key in each message still identifies the node, so it
+  cannot store telemetry as another node without that node's key.
+- The station runs one more container and port 1883 must be free.
+- Changing `MQTT_TOPIC_PREFIX` needs the same prefix in `mosquitto/acl`.
+
+### Alternatives considered
+
+- HTTP only: simpler, but a node blocks on the Edge and nothing holds a reading
+  while the Edge restarts.
+- One broker account per node: stronger, but one more secret to create and
+  rotate per node; the API key already identifies the node.
+- The API key as the MQTT password of the node: Mosquitto would need a plugin
+  to check it against the IAM of the Edge.
+- The `MqttGatewayClient` of the Nano Framework on the nodes: it connects
+  without a user or password, so it cannot reach a broker that refuses
+  anonymous clients (see the firmware repositories).
+- A broker in the cloud: the readings would depend on the internet, which the
+  Edge exists to avoid.

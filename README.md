@@ -50,6 +50,10 @@ The QualiTrack nodes are:
   - a dashboard at `/dashboard/` to link the Edge with its Edge Gateway, sign
     in with the credentials of the Gateway and see the status of the Edge
     (ADR-0019)
+  - optional reception of the readings and actions the nodes publish to the
+    Eclipse Mosquitto broker of the station, with a persistent session that
+    keeps them while the Edge is down; HTTP keeps working as the fallback of
+    the nodes (ADR-0022)
 
 These cover the Edge stories of the QualiTrack Report (epic EP07, TS53–TS64).
 
@@ -76,6 +80,9 @@ counterpart of the Tracking & Telemetry bounded context of the cloud platform.
 - **Anti-corruption layer**: `IamAntiCorruptionLayer` translates IAM's
   authentication into Tracking's own `ReportingDevice`, so Tracking does not
   depend on IAM's model.
+- **Interfaces**: the REST routes (`interfaces/services.py`) and the MQTT
+  messages of the nodes (`interfaces/messaging.py`) validate with the same
+  request models and call the same application service (ADR-0022).
 
 ### Dashboard
 
@@ -115,8 +122,9 @@ of Tracking directly, and Tracking does not depend on it (ADR-0015).
 ### Shared
 
 Infrastructure shared by the bounded contexts: the SQLite database, the
-authenticated session with the cloud and the background synchronization
-thread. Its interfaces layer reports the health of the Edge at
+authenticated session with the cloud, the background synchronization thread
+and the MQTT client that receives the telemetry of the nodes from the broker
+(ADR-0022). Its interfaces layer reports the health of the Edge at
 `GET /api/v1/health` (ADR-0017).
 
 ## Layered Architecture
@@ -197,8 +205,10 @@ node-to-Edge and Edge-to-cloud interactions.
 - Pydantic
 - python-dotenv
 - Requests
+- paho-mqtt (client of the MQTT broker)
 - SQLite
 - Gunicorn
+- Eclipse Mosquitto 2.0 (MQTT broker of the station)
 - Docker Compose (Raspberry Pi 4 with Raspberry Pi OS Lite on the local station)
 
 Exact Python dependencies are declared in [`requirements.txt`](requirements.txt).
@@ -241,9 +251,17 @@ settings and does not supply defaults for missing ones.
 | `CLOUD_SYNC_INTERVAL_SECONDS` | Seconds between two synchronizations of the background thread |
 | `SYNCED_RETENTION_DAYS` | Optional, 7 by default. Days the Edge keeps a reading or action after the cloud accepted it; then it deletes it |
 | `REJECTED_RETENTION_DAYS` | Optional, 90 by default. Days the Edge keeps a reading or action the cloud refused for good; then it deletes it |
+| `MQTT_ENABLED` | Optional, `false` by default. Receives the telemetry the nodes publish to the MQTT broker (ADR-0022) |
+| `MQTT_HOST` | Host of the broker; `docker-compose.yml` sets it to `mosquitto` |
+| `MQTT_PORT` | Optional, 1883 by default. Port of the broker |
+| `MQTT_USERNAME` | Account of the Edge in the broker, `qualitrack-edge` |
+| `MQTT_PASSWORD` | Password of that account; keep it out of version control |
+| `MQTT_CLIENT_ID` | Optional, `qualitrack-edge` by default. Fixed client id, which keeps the session of the Edge in the broker |
+| `MQTT_TOPIC_PREFIX` | Optional, `qualitrack` by default. First level of the topics; `mosquitto/acl` must use the same one |
 
 The cloud settings other than `CLOUD_SYNC_ENABLED` are required only when the
-synchronization is enabled.
+synchronization is enabled, and `MQTT_HOST`, `MQTT_USERNAME` and
+`MQTT_PASSWORD` only when `MQTT_ENABLED` is `true`.
 
 While the synchronization is enabled, the background thread also deletes the
 old `SYNCED` and `REJECTED` readings and actions (at most once an hour, in
@@ -373,7 +391,10 @@ background synchronization with the cloud. The named volume `qualitrack-data`
 keeps the SQLite database, so the readings survive a restart or the recreation
 of the container. The service `caddy` serves the dashboard over HTTPS on port
 `443` and forwards it to port `8000` of the Edge, which is not published
-(ADR-0021). The containers restart with the station.
+(ADR-0021). The service `mosquitto` is the MQTT broker of the station on port
+`1883`: the nodes publish their readings and actions to it and the Edge
+subscribes, and the volume `mosquitto-data` keeps the messages of the Edge
+while it is down (ADR-0022). The containers restart with the station.
 
 ### 1. Configure the station
 
@@ -384,14 +405,38 @@ cp .env.example .env.production
 In `.env.production`, set `TEST_DEVICE_ID` (required by the settings even
 without the test node), `EDGE_HOSTNAME` (the address of the station that the
 technicians type in the browser, for example `192.168.1.50`) and
-`CLOUD_SYNC_ENABLED` and `CLOUD_API_URL`, with an `https` URL. The Edge
-Gateway credentials are not settings: the technician links the Gateway from the
-dashboard after the first start (step 3). `docker-compose.yml` fixes the
+`CLOUD_SYNC_ENABLED` and `CLOUD_API_URL`, with an `https` URL, and
+`MQTT_ENABLED=true` and `MQTT_PASSWORD`, the password of the `qualitrack-edge`
+account of the broker (step 2). The Edge Gateway credentials are not settings:
+the technician links the Gateway from the dashboard after the first start
+(step 4). `docker-compose.yml` fixes the
 production values: `APP_ENV`, `DEBUG=false`, `SEED_TEST_DEVICE=false`,
-`DATABASE_PATH=/data/edge.db`, `HOST`, `PORT` and `DASHBOARD_PORT=8000`. Keep
-`.env.production` out of version control.
+`DATABASE_PATH=/data/edge.db`, `HOST`, `PORT`, `DASHBOARD_PORT=8000` and
+`MQTT_HOST=mosquitto`. Keep `.env.production` out of version control.
 
-### 2. Start the service
+### 2. Create the accounts of the MQTT broker
+
+The broker refuses anonymous clients. Create its password file once, before the
+first start, with the `mosquitto_passwd` of the same image; each command asks
+for the password twice, so it never stays in the shell history:
+
+```sh
+docker run --rm -it -v "$PWD/mosquitto:/work" eclipse-mosquitto:2.0.23 mosquitto_passwd -c /work/passwd qualitrack-edge
+docker run --rm -it -v "$PWD/mosquitto:/work" eclipse-mosquitto:2.0.23 mosquitto_passwd /work/passwd qualitrack-node
+docker run --rm -v "$PWD/mosquitto:/work" eclipse-mosquitto:2.0.23 sh -c 'chown 1883:1883 /work/passwd && chmod 0600 /work/passwd'
+```
+
+`-c` creates the file: use it only for the first account. The password of
+`qualitrack-edge` goes in `MQTT_PASSWORD` of `.env.production`; the password of
+`qualitrack-node` goes in `MQTT_PASSWORD` of the `secrets.h` of every node,
+which connects with its `DEVICE_ID` as client id. `mosquitto/passwd` holds only
+hashes and is ignored by Git. [`mosquitto/acl`](mosquitto/acl) lets the Edge read
+every telemetry topic and each node write only its own. After changing a
+password, run `docker compose restart mosquitto`. Mosquitto 2.0 warns at start
+that the read-only `acl` belongs to another user and is world readable; it holds
+no secret, and the warning does not stop the broker.
+
+### 3. Start the service
 
 ```sh
 docker compose up -d --build
@@ -400,12 +445,12 @@ docker compose logs -f qualitrack-edge
 
 The Edge listens on port `5000` of the station; the nodes use
 `http://<station address>:5000/api/v1`, over plain HTTP as always. Port `443`
-of the station must be free for Caddy. Docker checks
+of the station must be free for Caddy and port `1883` for the broker. Docker checks
 `GET /api/v1/health` every 30 seconds: `docker compose ps` shows the container
 as `healthy`, or `unhealthy` when the database cannot be read. Docker does not
 restart an unhealthy container by itself; check `docker compose logs`.
 
-### 3. Trust the certificate and link the Gateway
+### 4. Trust the certificate and link the Gateway
 
 Caddy signs the certificate of `EDGE_HOSTNAME` with its own local CA. Export the
 root of that CA once and install it in the browser of each technician:
@@ -419,7 +464,7 @@ be installed again. Then open `https://<EDGE_HOSTNAME>/dashboard/` and link the
 Edge Gateway at `https://<EDGE_HOSTNAME>/dashboard/sign-in`, with its DEVICE ID
 and API KEY (see Dashboard).
 
-### 4. Register the nodes and check the cloud
+### 5. Register the nodes and check the cloud
 
 The nodes can be registered from the dashboard, or with the `flask` commands,
 which run inside the container:
@@ -431,7 +476,29 @@ docker compose exec qualitrack-edge flask --app app cloud sync
 docker compose exec qualitrack-edge flask --app app cloud pending
 ```
 
-### 5. Update the service
+### 6. Watch the broker
+
+`mosquitto_sub` in the broker container shows every message the nodes publish,
+and `mosquitto_pub` publishes one as a node would (replace the passwords and the
+API key, and keep them out of shared terminals):
+
+```sh
+docker compose exec mosquitto mosquitto_sub -u qualitrack-edge -P '<edge password>' -t 'qualitrack/#' -v
+docker compose exec mosquitto mosquitto_pub -u qualitrack-node -P '<node password>' -i ENV-001 -q 1 \
+  -t qualitrack/nodes/ENV-001/telemetry \
+  -m '{"kind":"environment-readings","api_key":"<api key of ENV-001>","device_id":"ENV-001","measured_at":"2026-12-05T10:00:00-05:00","air_quality":412.5}'
+docker compose exec qualitrack-edge flask --app app cloud pending
+```
+
+`mosquitto_sub` with the account of the Edge does not take its session, as long
+as it uses its own client id (the default one is random). The Edge logs each
+rejected message with its reason, never with its API key:
+`docker compose logs qualitrack-edge | grep MQTT`. To see that the broker keeps
+the readings while the Edge is down, run `docker compose stop qualitrack-edge`
+while the nodes publish, then `docker compose start qualitrack-edge`: the
+readings of that time arrive and `flask --app app cloud pending` counts them.
+
+### 7. Update the service
 
 ```sh
 git pull
@@ -443,13 +510,19 @@ To update from 1.1.1, set `EDGE_HOSTNAME` in `.env.production` before
 longer read. Copy their values before removing them: they are the DEVICE ID and
 the API KEY that the technician types in the dashboard, and the cloud shows the
 key only once. After the update, link the Edge once from the dashboard
-(step 3); until then it keeps serving the nodes and stores their telemetry as
+(step 4); until then it keeps serving the nodes and stores their telemetry as
 `PENDING`.
 
 `docker compose down` stops the service and keeps the volume; only
 `docker compose down -v` deletes the database. The CI builds the image for
 `linux/arm64`, the architecture of the Raspberry Pi 4, and runs the compose
-file to check the service, its health check, the commands and the volume.
+file to check the service, its health check, the commands, the volume and the
+broker, also while the Edge is stopped.
+
+To update from 2.0.0 and receive the telemetry through the broker, create the
+accounts of the broker (step 2) and set `MQTT_ENABLED=true` and
+`MQTT_PASSWORD` before `docker compose up -d --build`. Without them, the
+`mosquitto` service cannot start and the Edge keeps receiving over HTTP only.
 
 ## Dashboard
 
@@ -511,7 +584,8 @@ it; it shows no identifiers, keys or error messages (ADR-0017). The Edge is
 Edge that is not linked to its Edge Gateway, or a synchronization that failed
 in its last cycle, stopped, or ended no cycle in three intervals, makes it
 `degraded`, while the nodes are still served and their records stay
-`PENDING`.
+`PENDING`. While `MQTT_ENABLED` is `true`, an Edge that is not connected to the
+broker is `degraded` too: the nodes then send their telemetry over HTTP.
 
 | Response | When |
 |---|---|
@@ -529,6 +603,11 @@ in its last cycle, stopped, or ended no cycle in three intervals, makes it
     "failed_tasks": ["pending telemetry"],
     "behind": false,
     "linked": true
+  },
+  "mqtt": {
+    "enabled": true,
+    "connected": true,
+    "last_connected_at": "2026-11-14T03:58:12Z"
   }
 }
 ```
@@ -538,8 +617,10 @@ registry`, `environmental profiles`, `pending telemetry` or `telemetry purge`;
 `docker compose logs` has the reason. `linked` is `false` while the Edge holds
 no Edge Gateway credentials: before a technician links it in the dashboard, and
 after the cloud rejects its API KEY. While `CLOUD_SYNC_ENABLED` is `false`,
-`cloud_sync` is `{"enabled": false}`. `flask --app app cloud pending` counts
-the pending records, which the check leaves out so that it stays cheap.
+`cloud_sync` is `{"enabled": false}`, and while `MQTT_ENABLED` is `false`,
+`mqtt` is `{"enabled": false}`. `last_connected_at` is the last time the broker
+accepted the Edge. `flask --app app cloud pending` counts the pending records,
+which the check leaves out so that it stays cheap.
 
 ### Sign in a node
 
@@ -720,6 +801,47 @@ least one. The response has the same shape as the environmental one.
 - `result` (optional): `EXECUTED` (default) or `FAILED`.
 
 The response is the stored action with its `id` and `sync_status`.
+
+### Publish readings and actions through the MQTT broker
+
+With `MQTT_ENABLED`, the nodes can publish the same readings and actions to the
+broker instead of posting them (ADR-0022). They still sign in and read their
+configuration over HTTP, and post over HTTP when the broker is unreachable.
+
+| Topic | Publisher | Subscriber | QoS |
+|---|---|---|---|
+| `qualitrack/nodes/{deviceId}/telemetry` | the node | the Edge | 1 |
+| `qualitrack/nodes/{deviceId}/commands` | the Edge (reserved, not used yet) | the node | 1 |
+
+The node connects as `qualitrack-node` with its `DEVICE_ID` as client id. The
+payload is one flat JSON object of up to 512 bytes:
+
+```json
+{
+  "kind": "environment-readings",
+  "api_key": "<node api key>",
+  "device_id": "ENV-001",
+  "measured_at": "2026-12-05T10:00:00-05:00",
+  "profile_version": 3,
+  "air_quality": 412.5,
+  "luminosity": 230.0,
+  "motion": false
+}
+```
+
+- `kind` is `environment-readings`, `container-readings` or `actuation-event`
+  and selects the body of `POST /api/v1/monitoring/environment-readings`,
+  `POST /api/v1/monitoring/container-readings` or
+  `POST /api/v1/control/actuation-events`.
+- `api_key` is the API key of the node, since MQTT 3.1.1 has no headers.
+- The other fields are exactly the body of that route, with the same rules.
+- The `deviceId` of the topic must be the `device_id` of the body.
+
+The broker acknowledges a message once it holds it, so the node gets no answer
+from the Edge. The Edge stores a valid message as `PENDING`, ignores a message
+it already stored, and logs and drops any other: a wrong API key, an unknown
+`kind`, invalid fields, a device that is not the one of the topic, or an
+observation sent before with different data.
 
 ### Read the configuration of a node (TS58, TS59)
 
