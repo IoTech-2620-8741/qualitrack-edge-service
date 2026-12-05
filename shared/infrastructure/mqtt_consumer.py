@@ -7,6 +7,12 @@ messages of its session and delivers them when it connects again; a message
 delivered twice is stored once, because the Tracking repositories are
 idempotent by the natural key of each observation.
 
+The Edge acknowledges a message (PUBACK) only after its callback returns
+(``manual_ack=True``). A message the callback rejects is acknowledged too,
+since sending it again would not change the answer; a callback that raises,
+for example because the database cannot be written, leaves the message
+unacknowledged, so the broker delivers it again when the Edge connects again.
+
 Paho runs the network loop in its own daemon thread, reconnects with a growing
 delay and subscribes again on every connection. Each message is handed to a
 callback the application composes, so this module knows no bounded context.
@@ -34,6 +40,7 @@ def _paho_client(client_id: str) -> mqtt.Client:
         client_id=client_id,
         clean_session=False,
         protocol=mqtt.MQTTv311,
+        manual_ack=True,
     )
 
 
@@ -124,8 +131,14 @@ class MqttTelemetryConsumer:
         if was_connected:
             LOGGER.warning("Disconnected from the MQTT broker: %s", reason_code)
 
-    def _handle_message(self, _client, _userdata, message) -> None:
+    def _handle_message(self, client, _userdata, message) -> None:
         try:
             self._on_message(message.topic, message.payload)
         except Exception:  # noqa: BLE001 - the network thread must survive any message
-            LOGGER.exception("The MQTT message on %s could not be processed", message.topic)
+            # Without the acknowledgment the broker keeps the message in the session of the Edge.
+            LOGGER.exception(
+                "The MQTT message on %s could not be processed; the broker delivers it again on the next connection",
+                message.topic,
+            )
+            return
+        client.ack(message.mid, message.qos)

@@ -18,6 +18,7 @@ class FakePahoClient:
         self.client_id = client_id
         self.calls = []
         self.subscriptions = []
+        self.acknowledged = []
         self.on_connect = self.on_disconnect = self.on_message = None
 
     def username_pw_set(self, username, password):
@@ -41,14 +42,17 @@ class FakePahoClient:
     def subscribe(self, topic, qos):
         self.subscriptions.append((topic, qos))
 
+    def ack(self, mid, qos):
+        self.acknowledged.append((mid, qos))
+
     def accept(self, reason_code=ACCEPTED):
         self.on_connect(self, None, {}, reason_code, None)
 
     def drop(self):
         self.on_disconnect(self, None, {}, ReasonCode(PacketTypes.DISCONNECT, "Unspecified error"), None)
 
-    def deliver(self, topic, payload):
-        message = type("Message", (), {"topic": topic, "payload": payload})()
+    def deliver(self, topic, payload, mid=1):
+        message = type("Message", (), {"topic": topic, "payload": payload, "mid": mid, "qos": 1})()
         self.on_message(self, None, message)
 
 
@@ -109,7 +113,7 @@ class MqttTelemetryConsumerTestCase(unittest.TestCase):
         self.assertEqual(self.client.subscriptions, [])
 
     def test_hands_each_message_to_the_callback_and_survives_a_failure(self):
-        """A callback that raises is logged and the next message is still handed over."""
+        """A callback that raises is logged, its message is not acknowledged, and the next one is still handed over."""
         failures = iter([RuntimeError("database locked")])
 
         def on_message(topic, payload):
@@ -120,10 +124,21 @@ class MqttTelemetryConsumerTestCase(unittest.TestCase):
 
         self.consumer._on_message = on_message
         with self.assertLogs("shared.infrastructure.mqtt_consumer", "ERROR"):
-            self.client.deliver("qualitrack/nodes/ENV-001/telemetry", b"{}")
-        self.client.deliver("qualitrack/nodes/ENV-001/telemetry", b'{"kind": "x"}')
+            self.client.deliver("qualitrack/nodes/ENV-001/telemetry", b"{}", mid=7)
+        self.client.deliver("qualitrack/nodes/ENV-001/telemetry", b'{"kind": "x"}', mid=8)
 
         self.assertEqual(self.received, [("qualitrack/nodes/ENV-001/telemetry", b'{"kind": "x"}')])
+        self.assertEqual(self.client.acknowledged, [(8, 1)])
+
+    def test_acknowledges_a_message_only_after_the_callback_returns(self):
+        """The PUBACK goes after the message is handled, so a crash before it leaves the message in the broker."""
+        order = []
+        self.consumer._on_message = lambda topic, payload: order.append(("handled", self.client.acknowledged[:]))
+
+        self.client.deliver("qualitrack/nodes/ENV-001/telemetry", b"{}", mid=3)
+
+        self.assertEqual(order, [("handled", [])])
+        self.assertEqual(self.client.acknowledged, [(3, 1)])
 
     def test_stop_disconnects_and_stops_the_network_thread(self):
         """stop() disconnects only a started consumer."""
@@ -138,7 +153,7 @@ class PahoClientTestCase(unittest.TestCase):
     """Tests the Paho client the consumer builds by default."""
 
     def test_keeps_a_persistent_session_with_a_fixed_client_id(self):
-        """The broker keeps the messages of the Edge while it is down (clean_session=False)."""
+        """The broker keeps the messages of the Edge while it is down, and the Edge acknowledges them itself."""
         consumer = MqttTelemetryConsumer(
             "localhost", 1883, "qualitrack-edge", "broker-secret", "qualitrack-edge",
             "qualitrack/nodes/+/telemetry", lambda topic, payload: None,
@@ -146,6 +161,7 @@ class PahoClientTestCase(unittest.TestCase):
 
         self.assertEqual(consumer._client._client_id, b"qualitrack-edge")
         self.assertFalse(consumer._client._clean_session)
+        self.assertTrue(consumer._client._manual_ack)
 
 
 if __name__ == "__main__":
