@@ -12,7 +12,14 @@ from dashboard.domain.repositories import SessionStore
 from dashboard.integration.iam_anti_corruption_layer import IamAntiCorruptionLayer
 from dashboard.integration.sync_anti_corruption_layer import SyncAntiCorruptionLayer
 from shared.infrastructure.cloud_session import CloudRequestError
-from shared.infrastructure.health import EdgeHealthCheck
+from shared.infrastructure.health import BrokerHealth, EdgeHealthCheck
+
+
+def _broker_state(broker: BrokerHealth) -> str:
+    """Word the status page shows for the connection with the MQTT broker."""
+    if not broker.enabled:
+        return "disabled"
+    return "connected" if broker.connected else "disconnected"
 
 
 def _utc_now() -> datetime:
@@ -149,6 +156,7 @@ class EdgeAdministrationService:
             last_cycle_at=report.cloud_sync.last_cycle_at,
             nodes=nodes,
             not_in_cloud=tuple(sorted(registered.keys() - {node.device_id for node in nodes})),
+            broker=_broker_state(report.broker),
         )
 
     def register_node(self, device_id: str, device_type: str) -> str:

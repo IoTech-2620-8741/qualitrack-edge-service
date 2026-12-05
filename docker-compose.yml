@@ -2,9 +2,15 @@
 # qualitrack-edge runs the Edge REST API on Gunicorn and the qualitrack-data
 # volume keeps the SQLite database, so the readings survive a restart or the
 # recreation of the container. The service caddy serves the dashboard over HTTPS
-# on port 443; the nodes keep using plain HTTP on port 5000.
+# on port 443; the nodes keep using plain HTTP on port 5000. The service
+# mosquitto is the MQTT broker of the station on port 1883: the nodes publish
+# their telemetry to it and the Edge subscribes when MQTT_ENABLED is true
+# (ADR-0022); the mosquitto-data volume keeps the messages of the Edge while it
+# is down.
 #
-#   cp .env.example .env.production    # then set TEST_DEVICE_ID, EDGE_HOSTNAME and CLOUD_SYNC_ENABLED/CLOUD_API_URL
+#   cp .env.example .env.production    # then set TEST_DEVICE_ID, EDGE_HOSTNAME, CLOUD_SYNC_ENABLED/CLOUD_API_URL
+#                                      # and MQTT_ENABLED/MQTT_PASSWORD
+#   # create mosquitto/passwd with the qualitrack-edge and qualitrack-node accounts (README)
 #   docker compose up -d --build
 #   # then link the Gateway from https://<EDGE_HOSTNAME>/dashboard/sign-in
 services:
@@ -23,6 +29,9 @@ services:
       PORT: "5000"
       # Internal port of the dashboard, reached only by caddy; never published.
       DASHBOARD_PORT: "8000"
+      MQTT_HOST: mosquitto
+    depends_on:
+      - mosquitto
     ports:
       - "5000:5000"
     volumes:
@@ -45,8 +54,26 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
 
+  mosquitto:
+    image: eclipse-mosquitto:2.0.23
+    restart: unless-stopped
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mosquitto/acl:/mosquitto/config/acl:ro
+      - ./mosquitto/passwd:/mosquitto/config/passwd:ro
+      - mosquitto-data:/mosquitto/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
 volumes:
   qualitrack-data:
     name: qualitrack-data
   caddy-data:
     name: caddy-data
+  mosquitto-data:
+    name: mosquitto-data

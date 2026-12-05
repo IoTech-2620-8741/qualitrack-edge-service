@@ -112,6 +112,7 @@ class DashboardWebTestCase(unittest.TestCase):
         page = self.get("/dashboard/")
         self.assertEqual(page.status_code, 200)
         self.assertIn(b"EDGE-001", page.data)
+        self.assertIn(b"<dt>MQTT broker</dt>\n  <dd>Disabled</dd>", page.data.replace(b"\r\n", b"\n"))
         self.assertNotIn(b"gateway-secret", page.data)
         self.assertTrue(self.linked())
 

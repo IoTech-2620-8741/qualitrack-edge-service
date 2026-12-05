@@ -23,6 +23,13 @@ class AppConfig(TypedDict):
     CLOUD_SYNC_INTERVAL_SECONDS: int | None
     SYNCED_RETENTION_DAYS: int
     REJECTED_RETENTION_DAYS: int
+    MQTT_ENABLED: bool
+    MQTT_HOST: str | None
+    MQTT_PORT: int
+    MQTT_USERNAME: str | None
+    MQTT_PASSWORD: str | None
+    MQTT_CLIENT_ID: str
+    MQTT_TOPIC_PREFIX: str
 
 
 def _as_bool(name: str, value: str) -> bool:
@@ -83,6 +90,7 @@ def load_config(project_root: Path) -> AppConfig:
         raise ValueError("HOST cannot be empty")
 
     cloud = _cloud_settings(values, environment_name)
+    mqtt = _mqtt_settings(values)
     synced_retention_days = _retention_days(values, "SYNCED_RETENTION_DAYS", 7)
     rejected_retention_days = _retention_days(values, "REJECTED_RETENTION_DAYS", 90)
 
@@ -99,6 +107,7 @@ def load_config(project_root: Path) -> AppConfig:
         "SYNCED_RETENTION_DAYS": synced_retention_days,
         "REJECTED_RETENTION_DAYS": rejected_retention_days,
         **cloud,
+        **mqtt,
     }
 
 
@@ -169,6 +178,53 @@ def _cloud_settings(values: dict[str, str], environment_name: str) -> dict:
         "CLOUD_SYNC_ENABLED": True,
         "CLOUD_API_URL": url,
         "CLOUD_SYNC_INTERVAL_SECONDS": interval,
+    }
+
+
+def _mqtt_settings(values: dict[str, str]) -> dict:
+    """Validate the connection of the Edge with the MQTT broker of the station (ADR-0022).
+
+    ``MQTT_ENABLED`` is optional and off by default, so an Edge without a broker
+    keeps receiving the telemetry over HTTP only. When it is on, the host and
+    the credentials of the ``qualitrack-edge`` account are required.
+
+    Args:
+        values: Environment configuration values.
+
+    Returns:
+        Validated MQTT configuration.
+
+    Raises:
+        ValueError: If a required MQTT setting is missing or invalid.
+    """
+    enabled_setting = values.get("MQTT_ENABLED")
+    enabled = bool(enabled_setting and enabled_setting.strip()) and _as_bool("MQTT_ENABLED", enabled_setting)
+    port = _port(values.get("MQTT_PORT") or "1883", "MQTT_PORT")
+    client_id = (values.get("MQTT_CLIENT_ID") or "").strip() or "qualitrack-edge"
+    topic_prefix = (values.get("MQTT_TOPIC_PREFIX") or "").strip() or "qualitrack"
+    if any(character in topic_prefix for character in "/+#"):
+        raise ValueError("MQTT_TOPIC_PREFIX must be one topic level without '/', '+' or '#'")
+    if not enabled:
+        return {
+            "MQTT_ENABLED": False,
+            "MQTT_HOST": None,
+            "MQTT_PORT": port,
+            "MQTT_USERNAME": None,
+            "MQTT_PASSWORD": None,
+            "MQTT_CLIENT_ID": client_id,
+            "MQTT_TOPIC_PREFIX": topic_prefix,
+        }
+    settings = {}
+    for name in ("MQTT_HOST", "MQTT_USERNAME", "MQTT_PASSWORD"):
+        settings[name] = (values.get(name) or "").strip()
+        if not settings[name]:
+            raise ValueError(f"{name} is required when MQTT_ENABLED is true")
+    return {
+        "MQTT_ENABLED": True,
+        "MQTT_PORT": port,
+        "MQTT_CLIENT_ID": client_id,
+        "MQTT_TOPIC_PREFIX": topic_prefix,
+        **settings,
     }
 
 

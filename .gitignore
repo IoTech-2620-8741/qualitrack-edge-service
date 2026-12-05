@@ -8,3 +8,6 @@ __pycache__/
 *.db
 data/
 .DS_Store
+
+# Accounts of the MQTT broker, created at deployment with mosquitto_passwd
+mosquitto/passwd

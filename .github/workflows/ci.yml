@@ -19,8 +19,9 @@ jobs:
       - run: python -m unittest -v
 
   # Runs the docker-compose.yml of the local station: Gunicorn, the health
-  # check, the devices commands, the reception of a reading, the
-  # qualitrack-data volume and the dashboard over HTTPS through Caddy.
+  # check, the devices commands, the reception of a reading over HTTP and
+  # through the Mosquitto broker, the qualitrack-data volume, the messages the
+  # broker keeps while the Edge is down and the dashboard over HTTPS through Caddy.
   docker:
     runs-on: ubuntu-latest
     steps:
@@ -28,6 +29,12 @@ jobs:
       - name: Settings of the station
         run: |
           printf 'TEST_DEVICE_ID=ENV-001\nCLOUD_SYNC_ENABLED=false\nEDGE_HOSTNAME=localhost\n' > .env.production
+          printf 'MQTT_ENABLED=true\nMQTT_USERNAME=qualitrack-edge\nMQTT_PASSWORD=ci-edge-password\n' >> .env.production
+          # The accounts of the broker, created as the README tells; these passwords exist only in the CI.
+          docker run --rm -v "$PWD/mosquitto:/work" eclipse-mosquitto:2.0.23 sh -c '
+            mosquitto_passwd -c -b /work/passwd qualitrack-edge ci-edge-password &&
+            mosquitto_passwd -b /work/passwd qualitrack-node ci-node-password &&
+            chown 1883:1883 /work/passwd && chmod 0600 /work/passwd'
       - name: Start the service
         run: docker compose up -d --build
       - name: Smoke test
@@ -43,7 +50,29 @@ jobs:
             docker compose logs qualitrack-edge
             return 1
           }
+          wait_for_broker() {
+            for attempt in $(seq 1 30); do
+              curl -s "$url/health" | python3 -c 'import json, sys; sys.exit(not json.load(sys.stdin)["mqtt"]["connected"])' \
+                && return 0
+              sleep 1
+            done
+            docker compose logs qualitrack-edge mosquitto
+            return 1
+          }
+          wait_for_pending() {
+            for attempt in $(seq 1 30); do
+              docker compose exec -T qualitrack-edge flask --app app cloud pending | grep -q "Readings: PENDING $1" && return 0
+              sleep 1
+            done
+            docker compose exec -T qualitrack-edge flask --app app cloud pending
+            return 1
+          }
+          publish() {
+            docker compose exec -T mosquitto mosquitto_pub -u qualitrack-node -P "$1" -i CNT-001 -q 1 \
+              -t qualitrack/nodes/CNT-001/telemetry -m "$2"
+          }
           wait_for_edge
+          wait_for_broker
           curl -s "$url/health" | python3 -c 'import json, sys; assert json.load(sys.stdin)["status"] == "ok"'
           key=$(docker compose exec -T qualitrack-edge flask --app app devices register CNT-001 CONTAINER_MONITOR \
             | tail -n 1 | sed 's/.*: //')
@@ -60,6 +89,24 @@ jobs:
             -H 'Content-Type: application/json' -H "X-API-Key: $key" -d '{"device_id":"CNT-001"}')" = 200
           docker compose exec -T qualitrack-edge flask --app app cloud pending | tee pending.txt
           grep -q 'Readings: PENDING 1' pending.txt
+          # A node publishes a reading through the broker (ADR-0022): it reaches the same service as HTTP.
+          wait_for_broker
+          publish ci-node-password \
+            "{\"kind\":\"container-readings\",\"api_key\":\"$key\",\"device_id\":\"CNT-001\",\"measured_at\":\"$now\",\"humidity\":40.5}"
+          wait_for_pending 2
+          # While the Edge is down the broker keeps the message of its session and delivers it on return.
+          docker compose stop qualitrack-edge
+          later=$(date -u -d '+1 minute' +%Y-%m-%dT%H:%M:%SZ)
+          publish ci-node-password \
+            "{\"kind\":\"container-readings\",\"api_key\":\"$key\",\"device_id\":\"CNT-001\",\"measured_at\":\"$later\",\"humidity\":41.0}"
+          docker compose start qualitrack-edge
+          wait_for_edge
+          wait_for_pending 3
+          # The broker refuses a wrong password (a negated command would not stop set -e).
+          if publish wrong-password '{}'; then
+            echo "The broker accepted a wrong password"
+            exit 1
+          fi
           # Docker runs the HEALTHCHECK of the image every 30 seconds (ADR-0017).
           container=$(docker compose ps -q qualitrack-edge)
           for attempt in $(seq 1 45); do

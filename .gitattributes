@@ -1,0 +1,3 @@
+# Mosquitto reads its files in the container: keep them with LF on every checkout.
+mosquitto/mosquitto.conf text eol=lf
+mosquitto/acl text eol=lf

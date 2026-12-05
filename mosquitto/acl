@@ -1,0 +1,13 @@
+# Topics each account of the QualiTrack broker may use (ADR-0022). The prefix is
+# MQTT_TOPIC_PREFIX of the Edge: change both together.
+
+# The Edge Service reads the telemetry of every node and writes their commands.
+user qualitrack-edge
+topic read qualitrack/nodes/+/telemetry
+topic write qualitrack/nodes/+/commands
+
+# Every node shares the qualitrack-node account and connects with its DEVICE_ID as
+# client id (%c), so it only publishes its own telemetry and reads its own commands.
+# Pattern lines apply to every account; the Edge never uses its own client id here.
+pattern write qualitrack/nodes/%c/telemetry
+pattern read qualitrack/nodes/%c/commands

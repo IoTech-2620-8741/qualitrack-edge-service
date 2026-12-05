@@ -12,6 +12,8 @@
   <dd>{{ edge.link.linked_at.strftime("%Y-%m-%d %H:%M") }} UTC</dd>
   <dt>Health</dt>
   <dd>{{ edge.health }}</dd>
+  <dt>MQTT broker</dt>
+  <dd>{{ edge.broker | capitalize }}</dd>
   <dt>Last synchronization</dt>
   <dd>{% if edge.last_cycle_at %}{{ edge.last_cycle_at.strftime("%Y-%m-%d %H:%M") }} UTC{% else %}Not yet{% endif %}</dd>
 </dl>
