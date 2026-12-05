@@ -7,12 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-05
+
+The nodes can publish their readings and actions to an Eclipse Mosquitto broker on the station, which keeps them
+while the Edge is down; the Edge receives them with the same service as the REST routes. A minor version: MQTT is off
+by default and the routes the nodes call do not change. Point the nodes at the broker only once `/api/v1/health` shows
+`mqtt.connected: true`.
+
 ### Added
 
-- Tracking (tracking) and Shared (shared): the Edge receives the readings and actions the nodes publish to the MQTT broker of the station on `qualitrack/nodes/{deviceId}/telemetry` with QoS 1. Each message is a flat JSON object with `kind` (`environment-readings`, `container-readings` or `actuation-event`), the `api_key` of the node and the body of the REST route of that kind; it is validated with the same request models and stored by the same service, and the device of the topic must be the `device_id` of the body. A rejected message is logged without its API key and dropped. The Edge keeps a persistent session (`clean_session=False`, fixed client id), so the broker holds the messages while the Edge is down, and acknowledges a message only after handling it, so a message it could not store stays in the broker; a message delivered twice is stored once. HTTP does not change. Point the nodes at the broker only once `/api/v1/health` shows `mqtt.connected: true`: before the Edge subscribes once, the broker discards their messages (ADR-0022).
-- The `MQTT_ENABLED` (off by default), `MQTT_HOST`, `MQTT_PORT`, `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_CLIENT_ID` and `MQTT_TOPIC_PREFIX` settings, and the `paho-mqtt` dependency (ADR-0022).
-- The `mosquitto` service (`eclipse-mosquitto:2.0.23`) on port 1883 with `mosquitto/mosquitto.conf`, the `mosquitto/acl` of the `qualitrack-edge` and `qualitrack-node` accounts, a password file created with `mosquitto_passwd` and ignored by Git, and the `mosquitto-data` volume. The README tells how to create the accounts and watch the broker with `mosquitto_sub` and `mosquitto_pub` (ADR-0022).
-- `/api/v1/health` reports `mqtt.enabled`, `mqtt.connected` and `mqtt.last_connected_at`, and is `degraded` while the Edge is not connected to an enabled broker; the dashboard shows the state of the broker (ADR-0022).
+- Tracking (tracking) and Shared (shared): the Edge receives the readings and actions the nodes publish to the MQTT broker of the station on `qualitrack/nodes/{deviceId}/telemetry` with QoS 1. Each message is a flat JSON object with `kind` (`environment-readings`, `container-readings` or `actuation-event`), the `api_key` of the node and the body of the REST route of that kind; it is validated with the same request models and stored by the same service, and the device of the topic must be the `device_id` of the body. A rejected message is logged without its API key and dropped. The Edge keeps a persistent session (`clean_session=False`, fixed client id), so the broker holds the messages while the Edge is down, and acknowledges a message only after handling it, so a message it could not store stays in the broker; a message delivered twice is stored once. HTTP does not change. Point the nodes at the broker only once `/api/v1/health` shows `mqtt.connected: true`: before the Edge subscribes once, the broker discards their messages (ADR-0022, #54).
+- The `MQTT_ENABLED` (off by default), `MQTT_HOST`, `MQTT_PORT`, `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_CLIENT_ID` and `MQTT_TOPIC_PREFIX` settings, and the `paho-mqtt` dependency (ADR-0022, #54).
+- The `mosquitto` service (`eclipse-mosquitto:2.0.23`) on port 1883 with `mosquitto/mosquitto.conf`, the `mosquitto/acl` of the `qualitrack-edge` and `qualitrack-node` accounts, a password file created with `mosquitto_passwd` and ignored by Git, and the `mosquitto-data` volume. The README tells how to create the accounts and watch the broker with `mosquitto_sub` and `mosquitto_pub` (ADR-0022, #54).
+- `/api/v1/health` reports `mqtt.enabled`, `mqtt.connected` and `mqtt.last_connected_at`, and is `degraded` while the Edge is not connected to an enabled broker; the dashboard shows the state of the broker (ADR-0022, #54).
 
 ## [2.0.0] - 2026-11-29
 
@@ -172,7 +179,8 @@ First version of the Edge Application of QualiTrack: the Edge stories of the Qua
 
 - IAM (iam): `POST /api/v1/iam/authentications`, replaced by `POST /api/v1/auth/sign-in` (#2).
 
-[Unreleased]: https://github.com/IoTech-2620-8741/qualitrack-edge-service/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/IoTech-2620-8741/qualitrack-edge-service/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/IoTech-2620-8741/qualitrack-edge-service/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/IoTech-2620-8741/qualitrack-edge-service/compare/v1.1.1...v2.0.0
 [1.1.1]: https://github.com/IoTech-2620-8741/qualitrack-edge-service/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/IoTech-2620-8741/qualitrack-edge-service/compare/v1.0.0...v1.1.0
